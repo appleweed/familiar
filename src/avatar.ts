@@ -1,0 +1,277 @@
+// Loads a GLB character, finds its ARKit blendshapes whatever they are called,
+// and drives them from named layers (speech, blink, ...) plus idle motion.
+import * as THREE from 'three';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { Body } from './body';
+import { detectRig, type RigProfile } from './rigs';
+
+export const ARKIT_SHAPES = [
+  'eyeBlinkLeft', 'eyeLookDownLeft', 'eyeLookInLeft', 'eyeLookOutLeft', 'eyeLookUpLeft', 'eyeSquintLeft', 'eyeWideLeft',
+  'eyeBlinkRight', 'eyeLookDownRight', 'eyeLookInRight', 'eyeLookOutRight', 'eyeLookUpRight', 'eyeSquintRight', 'eyeWideRight',
+  'jawForward', 'jawLeft', 'jawRight', 'jawOpen',
+  'mouthClose', 'mouthFunnel', 'mouthPucker', 'mouthLeft', 'mouthRight',
+  'mouthSmileLeft', 'mouthSmileRight', 'mouthFrownLeft', 'mouthFrownRight',
+  'mouthDimpleLeft', 'mouthDimpleRight', 'mouthStretchLeft', 'mouthStretchRight',
+  'mouthRollLower', 'mouthRollUpper', 'mouthShrugLower', 'mouthShrugUpper',
+  'mouthPressLeft', 'mouthPressRight', 'mouthLowerDownLeft', 'mouthLowerDownRight',
+  'mouthUpperUpLeft', 'mouthUpperUpRight',
+  'browDownLeft', 'browDownRight', 'browInnerUp', 'browOuterUpLeft', 'browOuterUpRight',
+  'cheekPuff', 'cheekSquintLeft', 'cheekSquintRight',
+  'noseSneerLeft', 'noseSneerRight',
+  'tongueOut',
+] as const;
+
+const OCULUS_VISEMES = [
+  'viseme_sil', 'viseme_PP', 'viseme_FF', 'viseme_TH', 'viseme_DD', 'viseme_kk', 'viseme_CH',
+  'viseme_SS', 'viseme_nn', 'viseme_RR', 'viseme_aa', 'viseme_E', 'viseme_I', 'viseme_O', 'viseme_U',
+];
+
+const ARKIT_BY_LOWER = new Map(ARKIT_SHAPES.map((n) => [n.toLowerCase(), n as string]));
+const OCULUS_BY_LOWER = new Map(OCULUS_VISEMES.map((n) => [n.toLowerCase(), n]));
+
+/**
+ * Maps the spellings exporters use onto the standard name:
+ * "blendShape1.mouthSmile_L", "MouthSmileLeft", "mouthSmile_left" -> "mouthSmileLeft".
+ * Names that are not ARKit or Oculus shapes come back with only the prefix stripped.
+ */
+export function canonicalShapeName(raw: string): string {
+  const name = raw.includes('.') ? raw.slice(raw.lastIndexOf('.') + 1) : raw;
+  const oculus = OCULUS_BY_LOWER.get(name.toLowerCase());
+  if (oculus) return oculus;
+  const sided = name.replace(/_(l|left)$/i, 'Left').replace(/_(r|right)$/i, 'Right');
+  return ARKIT_BY_LOWER.get(sided.replace(/[_\s]/g, '').toLowerCase()) ?? name;
+}
+
+export interface ShapeReport {
+  arkitFound: string[];
+  arkitMissing: string[];
+  oculusFound: string[];
+  otherShapes: string[];
+  meshesWithShapes: number;
+  hasHeadBone: boolean;
+  /** Name of the rig profile driving a non-ARKit model, if one matched. */
+  rig: string | undefined;
+}
+
+interface Target {
+  mesh: THREE.Mesh;
+  index: number;
+}
+
+let sharedLoader: GLTFLoader | undefined;
+
+function getLoader(renderer: THREE.WebGLRenderer): GLTFLoader {
+  if (!sharedLoader) {
+    const ktx2 = new KTX2Loader().setTranscoderPath('/decoders/basis/').detectSupport(renderer);
+    const draco = new DRACOLoader().setDecoderPath('/decoders/draco/');
+    sharedLoader = new GLTFLoader()
+      .setKTX2Loader(ktx2)
+      .setDRACOLoader(draco)
+      .setMeshoptDecoder(MeshoptDecoder);
+  }
+  return sharedLoader;
+}
+
+export class Avatar {
+  readonly root: THREE.Object3D;
+  readonly report: ShapeReport;
+  /** Set when the model's shapes are not ARKit but a known profile fits them. */
+  readonly rig: RigProfile | undefined;
+
+  private readonly targets = new Map<string, Target[]>();
+  private readonly layers = new Map<string, Map<string, number>>();
+  private readonly written = new Set<string>();
+
+  private readonly body: Body;
+  private readonly head: THREE.Object3D | undefined;
+  private readonly headRest = new THREE.Quaternion();
+  private readonly swayTarget: THREE.Object3D;
+  private readonly swayRest = new THREE.Quaternion();
+
+  private nextBlink = 1.5;
+  private blinkStart = -1;
+  private readonly blinkLayer = new Map<string, number>();
+
+  /** Loads from a URL, or from a File dropped onto the page. */
+  static async load(source: string | File, renderer: THREE.WebGLRenderer): Promise<Avatar> {
+    const loader = getLoader(renderer);
+    const url = typeof source === 'string' ? source : URL.createObjectURL(source);
+    try {
+      const gltf = await loader.loadAsync(url);
+      return new Avatar(gltf.scene);
+    } finally {
+      if (typeof source !== 'string') URL.revokeObjectURL(url);
+    }
+  }
+
+  private constructor(root: THREE.Object3D) {
+    this.root = root;
+    const other = new Set<string>();
+    let meshesWithShapes = 0;
+
+    root.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      // Skinned and morphing meshes move outside their rest bounds.
+      mesh.frustumCulled = false;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      const dict = mesh.morphTargetDictionary;
+      if (!dict || !mesh.morphTargetInfluences) return;
+      meshesWithShapes++;
+      for (const [rawName, index] of Object.entries(dict)) {
+        const name = canonicalShapeName(rawName);
+        // Teeth, tongue and lashes are often separate meshes carrying the same
+        // shape names; every copy has to move together.
+        let list = this.targets.get(name);
+        if (!list) this.targets.set(name, (list = []));
+        list.push({ mesh, index });
+        if (!ARKIT_BY_LOWER.has(name.toLowerCase()) && !OCULUS_BY_LOWER.has(name.toLowerCase())) other.add(name);
+      }
+    });
+
+    this.head = findBone(root, /^(mixamorig:?)?head$/i) ?? findBone(root, /head/i);
+    if (this.head) this.headRest.copy(this.head.quaternion);
+    // A bust with no skeleton still gets idle motion: sway the whole model.
+    this.swayTarget = this.head ?? root;
+    this.swayRest.copy(this.swayTarget.quaternion);
+
+    // Also brings the arms down from the T-pose.
+    this.body = new Body(root);
+
+    this.rig = detectRig((shape) => this.targets.has(shape));
+
+    this.report = {
+      arkitFound: ARKIT_SHAPES.filter((n) => this.targets.has(n)),
+      arkitMissing: ARKIT_SHAPES.filter((n) => !this.targets.has(n)),
+      oculusFound: OCULUS_VISEMES.filter((n) => this.targets.has(n)),
+      otherShapes: [...other].sort(),
+      meshesWithShapes,
+      hasHeadBone: Boolean(this.head),
+      rig: this.rig?.label,
+    };
+  }
+
+  /** Replaces one named layer of shape weights. Layers are summed each frame. */
+  setLayer(layer: string, weights: Map<string, number>): void {
+    this.layers.set(layer, weights);
+  }
+
+  /** Where the camera should look, and how big a sphere it should fit. */
+  framing(): { center: THREE.Vector3; radius: number } {
+    this.root.updateWorldMatrix(true, true);
+    const box = new THREE.Box3().setFromObject(this.root);
+    const size = box.getSize(new THREE.Vector3());
+    if (this.head) {
+      // Full-body character: frame head and shoulders.
+      const center = this.head.getWorldPosition(new THREE.Vector3());
+      if (this.body.hasArms) {
+        // Wider and lower than a portrait, so gesturing hands stay in shot.
+        center.y -= size.y * 0.07;
+        return { center, radius: size.y * 0.27 };
+      }
+      center.y += size.y * 0.03;
+      return { center, radius: size.y * 0.16 };
+    }
+    return { center: box.getCenter(new THREE.Vector3()), radius: size.length() * 0.5 };
+  }
+
+  /** @param time seconds since start, @param dt seconds since last frame */
+  update(time: number, dt: number): void {
+    this.updateBlink(time);
+    this.updateSway(time);
+    this.body.update(time, dt, this.headEnergy, this.headNod);
+    this.applyLayers(dt);
+  }
+
+  private updateBlink(time: number): void {
+    if (this.blinkStart < 0 && time >= this.nextBlink) this.blinkStart = time;
+    let amount = 0;
+    if (this.blinkStart >= 0) {
+      const BLINK = 0.16;
+      const p = (time - this.blinkStart) / BLINK;
+      if (p >= 1) {
+        this.blinkStart = -1;
+        this.nextBlink = time + 2 + Math.random() * 4;
+      } else {
+        amount = Math.sin(p * Math.PI);
+      }
+    }
+    this.blinkLayer.set('eyeBlinkLeft', amount);
+    this.blinkLayer.set('eyeBlinkRight', amount);
+    this.layers.set('blink', this.blinkLayer);
+  }
+
+  private readonly swayEuler = new THREE.Euler();
+  private readonly swayQuat = new THREE.Quaternion();
+
+  private headEnergy = 0;
+  private headNod = 0;
+
+  /**
+   * Makes the head livelier while talking.
+   * @param energy 0..1, widens the idle drift
+   * @param nod    0..1, a brief downward dip on stressed syllables
+   */
+  setHeadMotion(energy: number, nod: number): void {
+    this.headEnergy = energy;
+    this.headNod = nod;
+  }
+
+  private updateSway(time: number): void {
+    // Sums of slow sines at unrelated rates: reads as idle drift, never loops visibly.
+    const a = 0.035 * (1 + this.headEnergy * 2);
+    // Faster wobble that only appears while talking.
+    const talk = 0.028 * this.headEnergy;
+    this.swayEuler.set(
+      a * 0.6 * Math.sin(time * 0.71) + a * 0.3 * Math.sin(time * 1.93) + talk * Math.sin(time * 3.1) + 0.06 * this.headNod,
+      a * Math.sin(time * 0.43) + a * 0.4 * Math.sin(time * 1.17) + talk * Math.sin(time * 2.3),
+      a * 0.4 * Math.sin(time * 0.59),
+    );
+    this.swayQuat.setFromEuler(this.swayEuler);
+    this.swayTarget.quaternion.copy(this.swayRest).multiply(this.swayQuat);
+  }
+
+  private readonly combined = new Map<string, number>();
+
+  private applyLayers(_dt: number): void {
+    this.combined.clear();
+    const add = (name: string, value: number) => this.combined.set(name, (this.combined.get(name) ?? 0) + value);
+    const arkit = this.rig?.arkit;
+    for (const layer of this.layers.values()) {
+      for (const [name, value] of layer) {
+        if (value === 0) continue;
+        // On a profiled rig, ARKit names are translated; the model's own names pass through.
+        const mapped = arkit && !this.targets.has(name) ? arkit[name] : undefined;
+        if (mapped) for (const shape in mapped) add(shape, mapped[shape] * value);
+        else add(name, value);
+      }
+    }
+    // Zero anything driven last frame but not this one.
+    for (const name of this.written) {
+      if (!this.combined.has(name)) this.write(name, 0);
+    }
+    this.written.clear();
+    for (const [name, value] of this.combined) {
+      this.write(name, Math.min(1, Math.max(0, value)));
+      this.written.add(name);
+    }
+  }
+
+  private write(name: string, value: number): void {
+    const list = this.targets.get(name);
+    if (!list) return;
+    for (const { mesh, index } of list) mesh.morphTargetInfluences![index] = value;
+  }
+}
+
+function findBone(root: THREE.Object3D, pattern: RegExp): THREE.Object3D | undefined {
+  let found: THREE.Object3D | undefined;
+  root.traverse((obj) => {
+    if (!found && (obj as THREE.Bone).isBone && pattern.test(obj.name)) found = obj;
+  });
+  return found;
+}

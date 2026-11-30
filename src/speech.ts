@@ -1,0 +1,250 @@
+// Speaks text through the voice proxy and keeps a viseme timeline on the same
+// clock as the audio, so the mouth cannot drift from the sound.
+import type { RigProfile } from './rigs';
+import { pruneVisemes, sampleVisemes, textToVisemes, type VisemeEvent } from './visemes';
+
+const SAMPLE_RATE = 24000; // must match OUTPUT_FORMAT in server/tts.ts
+
+interface Alignment {
+  chars?: string[];
+  charStartTimesMs?: number[];
+  charDurationsMs?: number[];
+  // Older responses use snake_case for the same fields.
+  char_start_times_ms?: number[];
+  char_durations_ms?: number[];
+}
+
+interface TtsMessage {
+  type?: string;
+  message?: string;
+  error?: string;
+  audio?: string | null;
+  alignment?: Alignment | null;
+  normalizedAlignment?: Alignment | null;
+  isFinal?: boolean | null;
+}
+
+export interface SpeakResult {
+  /** Milliseconds from the request to the first audio chunk arriving. */
+  firstAudioMs: number | null;
+  /** True when no audio came back and the mouth ran on estimated timings. */
+  silentPreview: boolean;
+  /** True when stop() cut this utterance short. */
+  interrupted: boolean;
+  error?: string;
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+export class Speaker {
+  private ctx: AudioContext | undefined;
+  private analyser: AnalyserNode | undefined;
+  private levelBuf: Float32Array<ArrayBuffer> | undefined;
+  private readonly events: VisemeEvent[] = [];
+  private readonly sources = new Set<AudioBufferSourceNode>();
+  private socket: WebSocket | undefined;
+  /** Audio-clock time at which the next chunk should start. */
+  private nextTime = 0;
+  /** Bumped by stop(); in-flight utterances compare against it to know they were cut. */
+  private generation = 0;
+
+  private rig: RigProfile | undefined;
+
+  /** Mouth shapes come out in this rig's own shape names; undefined means ARKit. */
+  setRig(rig: RigProfile | undefined): void {
+    this.rig = rig;
+  }
+
+  /** Must first be called from a click or key press: browsers block audio otherwise. */
+  unlock(): void {
+    this.audio();
+  }
+
+  private audio(): { ctx: AudioContext; analyser: AnalyserNode } {
+    if (!this.ctx) {
+      this.ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
+      this.analyser = this.ctx.createAnalyser();
+      this.analyser.fftSize = 512;
+      this.analyser.connect(this.ctx.destination);
+      this.levelBuf = new Float32Array(this.analyser.fftSize);
+    }
+    void this.ctx.resume();
+    return { ctx: this.ctx, analyser: this.analyser! };
+  }
+
+  /** True while queued speech is still playing. */
+  get playing(): boolean {
+    return !!this.ctx && this.ctx.currentTime < this.nextTime;
+  }
+
+  /** Cuts off speech immediately: used when the person starts talking. */
+  stop(): void {
+    this.generation++;
+    this.socket?.close();
+    this.socket = undefined;
+    for (const src of this.sources) {
+      try {
+        src.stop();
+      } catch {
+        // already ended
+      }
+    }
+    this.sources.clear();
+    this.events.length = 0;
+    this.nextTime = 0;
+  }
+
+  /** Blendshape weights for the mouth right now. Call once per frame. */
+  mouthWeights(): Map<string, number> {
+    if (!this.ctx) return new Map();
+    const now = this.ctx.currentTime;
+    pruneVisemes(this.events, now);
+    const gain = this.jawGain();
+    return this.rig
+      ? sampleVisemes(this.events, now, gain, this.rig.visemes, this.rig.loudnessShapes)
+      : sampleVisemes(this.events, now, gain);
+  }
+
+  /** Loudness of the voice right now (RMS, roughly 0 to 0.3). Updated by mouthWeights(). */
+  level = 0;
+
+  /** Louder audio opens the jaw wider; silence (preview mode) leaves it neutral. */
+  private jawGain(): number {
+    if (!this.analyser || !this.levelBuf) return 1;
+    this.analyser.getFloatTimeDomainData(this.levelBuf);
+    let sum = 0;
+    for (const s of this.levelBuf) sum += s * s;
+    const rms = Math.sqrt(sum / this.levelBuf.length);
+    this.level = rms;
+    if (rms < 0.001) return 1;
+    return Math.min(1.3, 0.7 + rms * 4);
+  }
+
+  /** Like speak(), but resolves only when the last word has finished playing. */
+  async speakAndWait(text: string): Promise<SpeakResult> {
+    const generation = this.generation;
+    const result = await this.speak(text);
+    while (this.generation === generation && this.playing) await sleep(40);
+    return { ...result, interrupted: this.generation !== generation };
+  }
+
+  /** Resolves once all audio has been received and queued (not once it has played). */
+  speak(text: string): Promise<SpeakResult> {
+    const { ctx, analyser } = this.audio();
+    const generation = this.generation;
+    const requestedAt = performance.now();
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const ws = new WebSocket(`${proto}://${location.host}/tts`);
+    this.socket = ws;
+
+    return new Promise<SpeakResult>((resolve) => {
+      let firstAudioMs: number | null = null;
+      let utteranceStart = 0;
+      let error: string | undefined;
+      let settled = false;
+
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (this.socket === ws) this.socket = undefined;
+        if (generation !== this.generation) {
+          resolve({ firstAudioMs, silentPreview: false, interrupted: true, error });
+        } else if (firstAudioMs === null) {
+          // No audio (missing key, network, bad voice): still move the mouth so
+          // the character and recipes can be checked without the voice service.
+          this.previewSilently(text, ctx);
+          resolve({ firstAudioMs, silentPreview: true, interrupted: false, error: error ?? 'No audio received.' });
+        } else {
+          resolve({ firstAudioMs, silentPreview: false, interrupted: false, error });
+        }
+      };
+
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ type: 'text', text, flush: true }));
+        ws.send(JSON.stringify({ type: 'end' }));
+      };
+
+      ws.onmessage = (ev) => {
+        if (generation !== this.generation) return;
+        let msg: TtsMessage;
+        try {
+          msg = JSON.parse(String(ev.data));
+        } catch {
+          return;
+        }
+        if (msg.type === 'error' || msg.error) {
+          error = msg.message ?? msg.error ?? 'Voice service error.';
+          return;
+        }
+        if (msg.audio) {
+          const samples = decodePcm16(msg.audio);
+          if (samples.length > 0) {
+            if (firstAudioMs === null) {
+              firstAudioMs = Math.round(performance.now() - requestedAt);
+              // A small lead so the first chunk is never scheduled in the past.
+              this.nextTime = Math.max(this.nextTime, ctx.currentTime + 0.06);
+              utteranceStart = this.nextTime;
+            }
+            // After a network stall, restart from "now" instead of playing late chunks on top of each other.
+            const chunkStart = Math.max(this.nextTime, ctx.currentTime + 0.02);
+            const buffer = ctx.createBuffer(1, samples.length, SAMPLE_RATE);
+            buffer.copyToChannel(samples, 0);
+            const src = ctx.createBufferSource();
+            src.buffer = buffer;
+            src.connect(analyser);
+            src.onended = () => this.sources.delete(src);
+            this.sources.add(src);
+            src.start(chunkStart);
+            this.nextTime = chunkStart + buffer.duration;
+
+            const align = msg.normalizedAlignment ?? msg.alignment;
+            if (align) this.addAlignment(align, utteranceStart);
+          }
+        }
+      };
+
+      ws.onerror = () => {
+        error ??= 'Could not reach the voice server. Is `npm run dev` running?';
+      };
+      ws.onclose = finish;
+    });
+  }
+
+  private addAlignment(align: Alignment, utteranceStart: number): void {
+    const chars = align.chars;
+    const startsMs = align.charStartTimesMs ?? align.char_start_times_ms;
+    const dursMs = align.charDurationsMs ?? align.char_durations_ms;
+    if (!chars?.length || !startsMs?.length || !dursMs?.length) return;
+
+    // ElevenLabs counts character times from the start of the utterance, not
+    // from the start of each audio chunk (checked against live responses).
+    const starts = startsMs.map((ms) => utteranceStart + ms / 1000);
+    const durs = dursMs.map((ms) => ms / 1000);
+    this.events.push(...textToVisemes(chars, starts, durs));
+  }
+
+  /** Mouth-only playback at a typical speaking rate, with no sound. */
+  private previewSilently(text: string, ctx: AudioContext): void {
+    const PER_CHAR = 0.065;
+    const chars = [...text];
+    const t0 = Math.max(this.nextTime, ctx.currentTime + 0.1);
+    const starts = chars.map((_, i) => t0 + i * PER_CHAR);
+    const durs = chars.map(() => PER_CHAR);
+    this.events.push(...textToVisemes(chars, starts, durs));
+    this.nextTime = t0 + chars.length * PER_CHAR;
+  }
+}
+
+/** base64 of 16-bit little-endian mono PCM -> floats in [-1, 1]. */
+function decodePcm16(b64: string): Float32Array<ArrayBuffer> {
+  const bin = atob(b64);
+  const n = bin.length >> 1;
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const lo = bin.charCodeAt(i * 2);
+    const hi = bin.charCodeAt(i * 2 + 1);
+    const v = (hi << 8) | lo;
+    out[i] = (v >= 0x8000 ? v - 0x10000 : v) / 32768;
+  }
+  return out;
+}

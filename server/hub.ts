@@ -1,0 +1,155 @@
+// The meeting point between the agent (through MCP tools) and the avatar page
+// (through a WebSocket). The agent calls speak() and listen(); the page reports
+// what it heard and when it finished talking.
+//
+// Server -> page:  {type:"speak", id, text, expression?} | {type:"stop"} | {type:"state", state}
+// Page -> server:  {type:"ready"} | {type:"muted", muted} | {type:"heard", text} | {type:"spoke", id, interrupted, error?}
+import { WebSocket, type WebSocketServer } from 'ws';
+
+export type AvatarState = 'idle' | 'listening' | 'thinking' | 'speaking';
+
+export interface SpeakOutcome {
+  interrupted: boolean;
+}
+
+/** WebSocket close code sent to a tab that a newer tab has replaced. Mirrored in src/main.ts. */
+const REPLACED_CODE = 4001;
+
+/** Thrown for problems the agent should relay to the person, not retry blindly. */
+export class AvatarUnavailable extends Error {}
+
+interface PendingSpeak {
+  resolve: (outcome: SpeakOutcome) => void;
+  reject: (err: Error) => void;
+}
+
+export class Hub {
+  private page: WebSocket | null = null;
+  /** True once the person has pressed Start, which unlocks audio and the microphone. */
+  private ready = false;
+  /** True while the person has pressed Mute on the page. */
+  micMuted = false;
+  private readonly heard: string[] = [];
+  private waiter: ((text: string | null) => void) | null = null;
+  private readonly speaking = new Map<number, PendingSpeak>();
+  private nextId = 1;
+
+  constructor(private readonly pageUrl: string) {}
+
+  attach(wss: WebSocketServer): void {
+    wss.on('connection', (ws) => {
+      // One avatar at a time: the newest tab wins. The code tells the old tab
+      // not to reconnect, or the two would keep evicting each other.
+      this.page?.close(REPLACED_CODE, 'replaced');
+      this.page = ws;
+      this.ready = false;
+
+      ws.on('message', (raw) => {
+        let msg: { type?: string; text?: string; id?: number; interrupted?: boolean; error?: string; muted?: boolean };
+        try {
+          msg = JSON.parse(raw.toString());
+        } catch {
+          return;
+        }
+        if (msg.type === 'ready') {
+          this.ready = true;
+        } else if (msg.type === 'muted') {
+          this.micMuted = Boolean(msg.muted);
+        } else if (msg.type === 'heard' && typeof msg.text === 'string' && msg.text.trim()) {
+          this.onHeard(msg.text.trim());
+        } else if (msg.type === 'spoke' && typeof msg.id === 'number') {
+          const pending = this.speaking.get(msg.id);
+          if (!pending) return;
+          this.speaking.delete(msg.id);
+          if (msg.error) pending.reject(new AvatarUnavailable(msg.error));
+          else pending.resolve({ interrupted: Boolean(msg.interrupted) });
+        }
+      });
+
+      ws.on('close', () => {
+        if (this.page !== ws) return;
+        this.page = null;
+        this.ready = false;
+        this.micMuted = false;
+        for (const pending of this.speaking.values()) {
+          pending.reject(new AvatarUnavailable('The avatar page was closed while speaking.'));
+        }
+        this.speaking.clear();
+      });
+    });
+  }
+
+  private send(payload: object): void {
+    if (this.page?.readyState === WebSocket.OPEN) this.page.send(JSON.stringify(payload));
+  }
+
+  private setState(state: AvatarState): void {
+    this.send({ type: 'state', state });
+  }
+
+  private requirePage(): void {
+    if (!this.page || this.page.readyState !== WebSocket.OPEN) {
+      throw new AvatarUnavailable(`The avatar page is not open. Ask the person to open ${this.pageUrl} and press Start.`);
+    }
+    if (!this.ready) {
+      throw new AvatarUnavailable(`The avatar page is open but not started. Ask the person to press Start on ${this.pageUrl}.`);
+    }
+  }
+
+  private onHeard(text: string): void {
+    if (this.waiter) {
+      const resolve = this.waiter;
+      this.waiter = null;
+      // The agent now has the floor; show that it is working on a reply.
+      this.setState('thinking');
+      resolve(text);
+    } else {
+      // Said while the agent was busy: keep it for the next listen.
+      this.heard.push(text);
+    }
+  }
+
+  /** Speaks through the avatar and resolves when playback ends or is interrupted. */
+  speak(text: string, expression: string | undefined, signal?: AbortSignal): Promise<SpeakOutcome> {
+    this.requirePage();
+    const id = this.nextId++;
+    return new Promise<SpeakOutcome>((resolve, reject) => {
+      this.speaking.set(id, { resolve, reject });
+      signal?.addEventListener(
+        'abort',
+        () => {
+          if (!this.speaking.delete(id)) return;
+          this.send({ type: 'stop' });
+          reject(new Error('Cancelled.'));
+        },
+        { once: true },
+      );
+      this.send({ type: 'speak', id, text, expression });
+    });
+  }
+
+  /**
+   * Resolves with what the person said next, or null after `timeoutMs` of silence.
+   * Anything said while the agent was busy is returned immediately.
+   */
+  listen(timeoutMs: number, signal?: AbortSignal): Promise<string | null> {
+    this.requirePage();
+    if (this.heard.length > 0) {
+      this.setState('thinking');
+      return Promise.resolve(this.heard.splice(0).join(' '));
+    }
+    this.setState('listening');
+    return new Promise<string | null>((resolve) => {
+      const done = (text: string | null) => {
+        clearTimeout(timer);
+        if (this.waiter === done) this.waiter = null;
+        resolve(text);
+      };
+      const timer = setTimeout(() => done(null), timeoutMs);
+      signal?.addEventListener('abort', () => done(null), { once: true });
+      // A second listener replaces the first, which returns as silence.
+      this.waiter?.(null);
+      this.waiter = done;
+    });
+  }
+}

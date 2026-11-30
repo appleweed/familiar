@@ -1,0 +1,133 @@
+// Everything the face does besides lip-sync: a held expression chosen by the
+// agent, brow and eye emphasis that follows the voice, and small eye darts.
+// Output is ARKit blendshape weights, layered on top of the mouth shapes.
+
+export const EXPRESSIONS = ['neutral', 'happy', 'surprised', 'concerned', 'curious', 'thinking'] as const;
+export type Expression = (typeof EXPRESSIONS)[number];
+
+type Weights = Record<string, number>;
+const both = (name: string, w: number): Weights => ({ [`${name}Left`]: w, [`${name}Right`]: w });
+
+/** Starting values; tune per character. Mouth weights are kept low so they do not fight the lip-sync. */
+const PRESETS: Record<Expression, Weights> = {
+  neutral: { ...both('mouthSmile', 0.06) },
+  happy: { ...both('mouthSmile', 0.4), ...both('cheekSquint', 0.35), ...both('eyeSquint', 0.2), ...both('browOuterUp', 0.12) },
+  surprised: { browInnerUp: 0.6, ...both('browOuterUp', 0.6), ...both('eyeWide', 0.5) },
+  concerned: { browInnerUp: 0.55, ...both('browDown', 0.2), ...both('mouthFrown', 0.25), ...both('eyeSquint', 0.1) },
+  curious: { browOuterUpLeft: 0.55, browDownRight: 0.3, browInnerUp: 0.15, ...both('mouthSmile', 0.1) },
+  thinking: {
+    ...both('eyeLookUp', 0.35),
+    eyeLookOutLeft: 0.25,
+    eyeLookInRight: 0.25,
+    browInnerUp: 0.3,
+    ...both('mouthPress', 0.2),
+  },
+};
+
+const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
+/** Frame-rate independent easing factor. */
+const ease = (dt: number, rate: number) => 1 - Math.exp(-dt * rate);
+
+export class Face {
+  private overrides: Partial<Record<Expression, Weights>> = {};
+
+  /** Per-character replacements for the default presets (see rigs.ts). */
+  setOverrides(overrides: Partial<Record<Expression, Weights>> | undefined): void {
+    this.overrides = overrides ?? {};
+  }
+
+  private expression: Expression = 'neutral';
+  private readonly held = new Map<string, number>();
+  private readonly out = new Map<string, number>();
+
+  // Voice emphasis
+  private levelAvg = 0;
+  private emphasis = 0;
+  private energy = 0;
+
+  // Eye darts
+  private gazeX = 0;
+  private gazeY = 0;
+  private gazeTargetX = 0;
+  private gazeTargetY = 0;
+  private nextDart = 1;
+
+  setExpression(expression: Expression): void {
+    this.expression = expression;
+  }
+
+  /** 0..1: how animated the head should be right now. */
+  get headEnergy(): number {
+    return this.energy;
+  }
+
+  /** 0..1: a brief pulse on stressed syllables, for a nod. */
+  get headNod(): number {
+    return this.emphasis;
+  }
+
+  /**
+   * @param time     seconds since start
+   * @param dt       seconds since last frame
+   * @param speaking whether the voice is playing
+   * @param level    loudness of the voice right now (RMS, roughly 0..0.3)
+   * @param thinking whether the agent is working on a reply
+   */
+  update(time: number, dt: number, speaking: boolean, level: number, thinking: boolean): Map<string, number> {
+    // Held expression: ease every shape toward the active preset.
+    const active: Expression = thinking && !speaking ? 'thinking' : this.expression;
+    const preset = this.overrides[active] ?? PRESETS[active];
+    const k = ease(dt, 6);
+    for (const name of new Set([...this.held.keys(), ...Object.keys(preset)])) {
+      const current = this.held.get(name) ?? 0;
+      const next = current + ((preset[name] ?? 0) - current) * k;
+      if (next < 0.001 && !(name in preset)) this.held.delete(name);
+      else this.held.set(name, next);
+    }
+
+    // Emphasis: how far the voice is above its own recent average. Stressed
+    // syllables lift the brows and open the eyes a touch.
+    this.levelAvg += (level - this.levelAvg) * ease(dt, 1.5);
+    const spike = speaking ? clamp01((level - this.levelAvg * 1.1) / (this.levelAvg + 0.02)) : 0;
+    this.emphasis += (spike - this.emphasis) * ease(dt, spike > this.emphasis ? 18 : 4);
+    this.energy += ((speaking ? clamp01(0.45 + level * 4) : 0) - this.energy) * ease(dt, 3);
+
+    // Eye darts: quick small glances, returning to the viewer most of the time.
+    if (time >= this.nextDart) {
+      const away = Math.random() < (thinking ? 0.2 : 0.4);
+      this.gazeTargetX = away ? (Math.random() * 2 - 1) * 0.22 : 0;
+      this.gazeTargetY = away ? (Math.random() * 2 - 1) * 0.12 : 0;
+      this.nextDart = time + (away ? 0.4 + Math.random() * 0.8 : 1.2 + Math.random() * 2.5);
+    }
+    const g = ease(dt, 22);
+    this.gazeX += (this.gazeTargetX - this.gazeX) * g;
+    this.gazeY += (this.gazeTargetY - this.gazeY) * g;
+
+    this.out.clear();
+    for (const [name, value] of this.held) this.out.set(name, value);
+    const add = (name: string, value: number) => {
+      if (value > 0) this.out.set(name, (this.out.get(name) ?? 0) + value);
+    };
+
+    add('browInnerUp', this.emphasis * 0.6);
+    add('browOuterUpLeft', this.emphasis * 0.5);
+    add('browOuterUpRight', this.emphasis * 0.5);
+    add('eyeWideLeft', this.emphasis * 0.15);
+    add('eyeWideRight', this.emphasis * 0.15);
+    // A little warmth while talking, so the face is not flat between stresses.
+    add('mouthSmileLeft', this.energy * 0.08);
+    add('mouthSmileRight', this.energy * 0.08);
+
+    // Positive x looks toward the character's left.
+    add('eyeLookOutLeft', this.gazeX);
+    add('eyeLookInRight', this.gazeX);
+    add('eyeLookInLeft', -this.gazeX);
+    add('eyeLookOutRight', -this.gazeX);
+    add('eyeLookUpLeft', this.gazeY);
+    add('eyeLookUpRight', this.gazeY);
+    add('eyeLookDownLeft', -this.gazeY);
+    add('eyeLookDownRight', -this.gazeY);
+
+    return this.out;
+  }
+}
