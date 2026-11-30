@@ -53,12 +53,14 @@ const FANTASY: RigProfile = {
   arkit: {
     eyeBlinkLeft: { Left_eye_clip: 1 },
     eyeBlinkRight: { Right_eye_clip: 1 },
-    eyeLookOutLeft: { EyeL_left: 1 },
-    eyeLookInLeft: { EyeL_right: 1 },
+    // This asset names eye directions as seen on screen, not from the character's side,
+    // so "out" for her left eye is its _right shape. Checked against a head turn.
+    eyeLookOutLeft: { EyeL_right: 1 },
+    eyeLookInLeft: { EyeL_left: 1 },
     eyeLookUpLeft: { EyeL_up: 1 },
     eyeLookDownLeft: { EyeL_down: 1 },
-    eyeLookOutRight: { EyeR_right: 1 },
-    eyeLookInRight: { EyeR_left: 1 },
+    eyeLookOutRight: { EyeR_left: 1 },
+    eyeLookInRight: { EyeR_right: 1 },
     eyeLookUpRight: { EyeR_up: 1 },
     eyeLookDownRight: { EyeR_down: 1 },
     // Above 1 on purpose: voice emphasis sends small values, and these brows need a bigger push to read.
@@ -81,7 +83,7 @@ const FANTASY: RigProfile = {
     concerned: { Confuse_01: 0.9, Left_side_lip_down: 0.4, Right_side_lip_down: 0.4 },
     curious: { Left_brow_up: 1, Right_brow_down: 0.75, Smile_01: 0.3 },
     thinking: {
-      EyeL_up: 0.4, EyeR_up: 0.4, EyeL_left: 0.3, EyeR_left: 0.3,
+      EyeL_up: 0.4, EyeR_up: 0.4, EyeL_left: 0.3, EyeR_left: 0.3, // up and to the side
       Left_brow_up: 0.8, Right_brow_down: 0.6, Right_side_lip_up: 0.5,
     },
   },

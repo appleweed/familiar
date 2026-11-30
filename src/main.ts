@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ARKIT_SHAPES, Avatar } from './avatar';
 import { Ears } from './ears';
+import { Panels, type Side } from './panels';
 import { EXPRESSIONS, Face, type Expression } from './face';
 import { Speaker } from './speech';
 
@@ -183,16 +184,23 @@ function sendLink(payload: object): void {
   if (link?.readyState === WebSocket.OPEN) link.send(JSON.stringify(payload));
 }
 
+/** When the latest interim transcript arrived; 0 between phrases. For latency timing. */
+let lastPartialAt = 0;
+
 const ears = new Ears({
   onPartial(text) {
     // With headphones the microphone cannot hear the avatar, so any speech
     // picked up while it talks is the person cutting in.
     if (speaker.playing && headphones.checked) speaker.stop();
+    lastPartialAt = performance.now();
     caption('You', text, true);
   },
   onFinal(text) {
     caption('You', text);
-    sendLink({ type: 'heard', text });
+    // quietMs: how long recognition waited after the last word before calling the phrase finished.
+    const quietMs = lastPartialAt ? Math.round(performance.now() - lastPartialAt) : undefined;
+    lastPartialAt = 0;
+    sendLink({ type: 'heard', text, quietMs });
   },
   onError(message) {
     setStatus(message, true);
@@ -217,6 +225,12 @@ function guessExpression(text: string): Expression {
   if (text.trim().endsWith('?')) return 'curious';
   return 'neutral';
 }
+
+const panels = new Panels($('#popups'), {
+  onShow: (side) => face.lookToward(side),
+  onChange: (open) => face.setPanels(open),
+  onDismiss: (side) => sendLink({ type: 'panel-closed', side }),
+});
 
 // Speak requests run one at a time, in order.
 let speakChain: Promise<void> = Promise.resolve();
@@ -244,6 +258,7 @@ function handleSpeak(id: number, text: string, expression: Expression): void {
       type: 'spoke',
       id,
       interrupted: result.interrupted,
+      firstAudioMs: result.firstAudioMs ?? undefined,
       error: result.silentPreview ? `No audio was produced: ${result.error}` : undefined,
     });
   });
@@ -258,7 +273,10 @@ function connectLink(): void {
     sendLink({ type: 'muted', muted: userMuted });
   };
   ws.onmessage = (ev) => {
-    let msg: { type?: string; id?: number; text?: string; state?: AvatarState; expression?: string };
+    let msg: {
+      type?: string; id?: number; text?: string; state?: AvatarState; expression?: string;
+      side?: Side | 'all'; title?: string; content?: string;
+    };
     try {
       msg = JSON.parse(String(ev.data));
     } catch {
@@ -267,6 +285,10 @@ function connectLink(): void {
     if (msg.type === 'speak' && typeof msg.id === 'number' && typeof msg.text === 'string') {
       const known = EXPRESSIONS.find((e) => e === msg.expression);
       handleSpeak(msg.id, msg.text, known ?? guessExpression(msg.text));
+    } else if (msg.type === 'panel' && (msg.side === 'left' || msg.side === 'right') && typeof msg.content === 'string') {
+      panels.show(msg.side, msg.title || undefined, msg.content);
+    } else if (msg.type === 'panel-close') {
+      panels.hide(msg.side === 'left' || msg.side === 'right' ? msg.side : 'all');
     } else if (msg.type === 'stop') {
       speaker.stop();
     } else if (msg.type === 'state' && msg.state && state !== 'speaking') {
@@ -326,7 +348,7 @@ renderer.setAnimationLoop(() => {
     // mouthWeights() also refreshes speaker.level, which the face reads.
     avatar.setLayer('speech', speaker.mouthWeights());
     avatar.setLayer('face', face.update(clock.elapsedTime, dt, speaker.playing, speaker.level, state === 'thinking'));
-    avatar.setHeadMotion(face.headEnergy, face.headNod);
+    avatar.setHeadMotion(face.headEnergy, face.headNod, face.headYaw);
     avatar.update(clock.elapsedTime, dt);
   }
   renderer.render(scene, camera);

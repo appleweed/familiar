@@ -53,11 +53,89 @@
         background: rgb(12 15 22 / 70%); border: 3px dashed #d97757; pointer-events: none;
       }
       #drop.active { display: grid; }
+
+      /* Information pop-ups beside the character (src/panels.ts). */
+      .popup {
+        --shift: -28px;
+        position: fixed; top: 50%; left: max(16px, 3.5vw); z-index: 2;
+        width: clamp(270px, 27vw, 430px); max-height: min(64vh, 620px);
+        display: flex; flex-direction: column; overflow: hidden;
+        border-radius: 14px; border: 1px solid rgb(255 255 255 / 12%);
+        background: linear-gradient(180deg, rgb(28 34 48 / 88%), rgb(14 17 25 / 92%));
+        -webkit-backdrop-filter: blur(14px) saturate(1.2); backdrop-filter: blur(14px) saturate(1.2);
+        box-shadow: 0 18px 50px rgb(0 0 0 / 45%), 0 2px 6px rgb(0 0 0 / 30%), inset 0 1px 0 rgb(255 255 255 / 8%);
+        opacity: 0; transform: translate(var(--shift), -50%) scale(0.96);
+        transition: opacity 280ms ease, transform 420ms cubic-bezier(0.2, 0.9, 0.25, 1.1);
+      }
+      .popup-right { --shift: 28px; left: auto; right: max(16px, 3.5vw); }
+      .popup.open { opacity: 1; transform: translate(0, -50%) scale(1); }
+      .popup.closing { transition: opacity 220ms ease, transform 260ms ease-in; }
+      .popup-head {
+        display: flex; align-items: center; gap: 10px; padding: 12px 10px 11px 16px;
+        border-bottom: 1px solid rgb(255 255 255 / 9%);
+        background: linear-gradient(90deg, rgb(217 119 87 / 22%), rgb(217 119 87 / 0%) 70%);
+      }
+      .popup-title {
+        flex: 1; min-width: 0; margin: 0; font-size: 15px; font-weight: 650; letter-spacing: 0.01em;
+        line-height: 1.3; overflow-wrap: anywhere;
+      }
+      .popup-title::before {
+        content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 9px;
+        border-radius: 50%; background: #d97757; vertical-align: 1px;
+      }
+      .popup.untitled .popup-head { border-bottom: 0; background: none; padding-bottom: 0; }
+      .popup.untitled .popup-title::before { display: none; }
+      .popup-close {
+        flex: none; width: 28px; height: 28px; padding: 0; border-radius: 8px; background: transparent;
+        color: #aab2c2; font-size: 20px; font-weight: 400; line-height: 1;
+        transition: background 150ms ease, color 150ms ease;
+      }
+      .popup-close:hover, .popup-close:focus-visible { background: rgb(255 255 255 / 10%); color: #fff; }
+      .popup-body {
+        padding: 14px 16px 16px; overflow: auto; font-size: 14.5px; line-height: 1.55; overflow-wrap: anywhere;
+        transition: opacity 160ms ease; scrollbar-width: thin; scrollbar-color: rgb(255 255 255 / 22%) transparent;
+      }
+      .popup-body.swapping { opacity: 0; }
+      .popup-body > :first-child { margin-top: 0; } .popup-body > :last-child { margin-bottom: 0; }
+      .popup-body p { margin: 0 0 10px; }
+      .popup-body h3 { margin: 14px 0 6px; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: #e59a80; }
+      .popup-body ul, .popup-body ol { margin: 0 0 10px; padding-left: 20px; }
+      .popup-body li { margin: 3px 0; } .popup-body li::marker { color: #d97757; }
+      .popup-body code {
+        padding: 1px 5px; border-radius: 5px; background: rgb(255 255 255 / 9%);
+        font: 0.9em/1.4 ui-monospace, 'Cascadia Code', Consolas, monospace;
+      }
+      .popup-body pre {
+        margin: 0 0 10px; padding: 10px 12px; border-radius: 9px; overflow: auto;
+        background: rgb(0 0 0 / 35%); border: 1px solid rgb(255 255 255 / 7%);
+      }
+      .popup-body pre code { padding: 0; background: none; white-space: pre; }
+      .popup-body table { width: 100%; margin: 0 0 10px; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+      .popup-body th {
+        padding: 5px 8px; text-align: left; font-size: 12px; letter-spacing: 0.05em; text-transform: uppercase;
+        color: #aab2c2; border-bottom: 1px solid rgb(255 255 255 / 16%);
+      }
+      .popup-body td { padding: 6px 8px; border-bottom: 1px solid rgb(255 255 255 / 7%); }
+      .popup-body tr:last-child td { border-bottom: 0; }
+      /* Narrow windows: no room beside the character, so panels sit above the captions. */
+      @media (max-width: 860px) {
+        .popup, .popup-right {
+          top: auto; bottom: 92px; left: 12px; right: 12px; width: auto; max-height: 42vh;
+          transform: translateY(22px) scale(0.98);
+        }
+        .popup.open { transform: none; }
+        .popup-left:has(~ .popup-right), .popup-right:has(~ .popup-left) { max-height: 20vh; }
+        .popup-left ~ .popup-right, .popup-right ~ .popup-left { bottom: calc(92px + 20vh + 10px); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .popup, .popup.closing { transition: opacity 150ms linear; transform: translate(0, -50%); }
+      }
     </style>
   </head>
   <body>
     <canvas id="stage"></canvas>
-    <div id="panel"><div id="report">Loading…</div></div>
+    <details id="panel"><summary>Model</summary><div id="report">Loading…</div></details>
+    <div id="popups"></div>
     <div id="talk">
       <div id="state" role="status">Not started</div>
       <div id="mic" role="status" data-mic="off">Mic off</div>

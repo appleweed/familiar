@@ -3,8 +3,11 @@
 // what it heard and when it finished talking.
 //
 // Server -> page:  {type:"speak", id, text, expression?} | {type:"stop"} | {type:"state", state}
-// Page -> server:  {type:"ready"} | {type:"muted", muted} | {type:"heard", text} | {type:"spoke", id, interrupted, error?}
+//                  | {type:"panel", side, title?, content} | {type:"panel-close", side}
+// Page -> server:  {type:"panel-closed", side} | {type:"ready"} | {type:"muted", muted} | {type:"heard", text} | {type:"spoke", id, interrupted, error?}
 import { WebSocket, type WebSocketServer } from 'ws';
+
+export type PanelSide = 'left' | 'right';
 
 export type AvatarState = 'idle' | 'listening' | 'thinking' | 'speaking';
 
@@ -34,6 +37,21 @@ export class Hub {
   private readonly speaking = new Map<number, PendingSpeak>();
   private nextId = 1;
 
+  // Latency of the turn in progress: person stops talking -> avatar starts answering.
+  private turn: { heardAt: number; quietMs?: number; deliveredAt?: number; speakAt?: number; speakId?: number } | null = null;
+
+  private logTiming(id: number, firstAudioMs: number | undefined): void {
+    const t = this.turn;
+    if (!t || t.speakId !== id || t.deliveredAt === undefined || t.speakAt === undefined) return;
+    this.turn = null;
+    const queued = t.deliveredAt - t.heardAt;
+    const agent = t.speakAt - t.deliveredAt;
+    const total = (t.quietMs ?? 0) + queued + agent + (firstAudioMs ?? 0);
+    console.log(
+      `[timing] recognition wait ${t.quietMs ?? '?'}ms | queued ${queued}ms | agent ${agent}ms | voice ${firstAudioMs ?? '?'}ms | total ${total}ms`,
+    );
+  }
+
   constructor(private readonly pageUrl: string) {}
 
   attach(wss: WebSocketServer): void {
@@ -43,9 +61,14 @@ export class Hub {
       this.page?.close(REPLACED_CODE, 'replaced');
       this.page = ws;
       this.ready = false;
+      // A reloaded page starts empty: put back whatever the agent has on show.
+      for (const [side, panel] of this.panels) ws.send(JSON.stringify({ type: 'panel', side, ...panel }));
 
       ws.on('message', (raw) => {
-        let msg: { type?: string; text?: string; id?: number; interrupted?: boolean; error?: string; muted?: boolean };
+        let msg: {
+          type?: string; text?: string; id?: number; interrupted?: boolean; error?: string; muted?: boolean;
+          quietMs?: number; firstAudioMs?: number; side?: string;
+        };
         try {
           msg = JSON.parse(raw.toString());
         } catch {
@@ -53,14 +76,19 @@ export class Hub {
         }
         if (msg.type === 'ready') {
           this.ready = true;
+        } else if (msg.type === 'panel-closed' && (msg.side === 'left' || msg.side === 'right')) {
+          this.panels.delete(msg.side);
+          this.dismissed.push(msg.side);
         } else if (msg.type === 'muted') {
           this.micMuted = Boolean(msg.muted);
         } else if (msg.type === 'heard' && typeof msg.text === 'string' && msg.text.trim()) {
+          this.turn = { heardAt: Date.now(), quietMs: msg.quietMs };
           this.onHeard(msg.text.trim());
         } else if (msg.type === 'spoke' && typeof msg.id === 'number') {
           const pending = this.speaking.get(msg.id);
           if (!pending) return;
           this.speaking.delete(msg.id);
+          this.logTiming(msg.id, msg.firstAudioMs);
           if (msg.error) pending.reject(new AvatarUnavailable(msg.error));
           else pending.resolve({ interrupted: Boolean(msg.interrupted) });
         }
@@ -102,6 +130,7 @@ export class Hub {
       this.waiter = null;
       // The agent now has the floor; show that it is working on a reply.
       this.setState('thinking');
+      if (this.turn) this.turn.deliveredAt = Date.now();
       resolve(text);
     } else {
       // Said while the agent was busy: keep it for the next listen.
@@ -109,10 +138,44 @@ export class Hub {
     }
   }
 
+  private readonly panels = new Map<PanelSide, { title?: string; content: string }>();
+  private readonly dismissed: PanelSide[] = [];
+
+  private requireOpenPage(): void {
+    if (!this.page || this.page.readyState !== WebSocket.OPEN) {
+      throw new AvatarUnavailable(`The avatar page is not open. Ask the person to open ${this.pageUrl} and press Start.`);
+    }
+  }
+
+  /** Opens an information panel beside the character, or replaces the one on that side. */
+  showPanel(side: PanelSide, title: string | undefined, content: string): void {
+    this.requireOpenPage();
+    this.panels.set(side, { title, content });
+    this.send({ type: 'panel', side, title, content });
+  }
+
+  /** Closes one panel or all of them. Returns the sides that were showing. */
+  hidePanel(side: PanelSide | 'all'): PanelSide[] {
+    this.requireOpenPage();
+    const closed = [...this.panels.keys()].filter((s) => side === 'all' || s === side);
+    for (const s of closed) this.panels.delete(s);
+    this.send({ type: 'panel-close', side });
+    return closed;
+  }
+
+  /** Panels the person closed themselves since the last call. */
+  takeDismissed(): PanelSide[] {
+    return this.dismissed.splice(0);
+  }
+
   /** Speaks through the avatar and resolves when playback ends or is interrupted. */
   speak(text: string, expression: string | undefined, signal?: AbortSignal): Promise<SpeakOutcome> {
     this.requirePage();
     const id = this.nextId++;
+    if (this.turn?.deliveredAt !== undefined && this.turn.speakAt === undefined) {
+      this.turn.speakAt = Date.now();
+      this.turn.speakId = id;
+    }
     return new Promise<SpeakOutcome>((resolve, reject) => {
       this.speaking.set(id, { resolve, reject });
       signal?.addEventListener(
@@ -136,6 +199,7 @@ export class Hub {
     this.requirePage();
     if (this.heard.length > 0) {
       this.setState('thinking');
+      if (this.turn) this.turn.deliveredAt = Date.now();
       return Promise.resolve(this.heard.splice(0).join(' '));
     }
     this.setState('listening');

@@ -52,6 +52,29 @@ export class Face {
   private gazeTargetY = 0;
   private nextDart = 1;
 
+  // Attention on the information panels beside the character.
+  private panels = { left: false, right: false };
+  private lookSide = 0;
+  private lookUntil = 0;
+  private lookRequest: 'left' | 'right' | null = null;
+  private nextGlance = 0;
+  private yaw = 0;
+
+  /** Turn to a panel on the viewer's left or right for a moment, as it opens. */
+  lookToward(side: 'left' | 'right'): void {
+    this.lookRequest = side;
+  }
+
+  /** Which panels are showing; the character glances back at them now and then. */
+  setPanels(open: { left: boolean; right: boolean }): void {
+    this.panels = { ...open };
+  }
+
+  /** Radians: how far the head is turned toward a panel. Positive is the viewer's right. */
+  get headYaw(): number {
+    return this.yaw;
+  }
+
   setExpression(expression: Expression): void {
     this.expression = expression;
   }
@@ -92,8 +115,28 @@ export class Face {
     this.emphasis += (spike - this.emphasis) * ease(dt, spike > this.emphasis ? 18 : 4);
     this.energy += ((speaking ? clamp01(0.45 + level * 4) : 0) - this.energy) * ease(dt, 3);
 
+    // Panels: a long look as one opens, then short glances back while it stays up.
+    if (this.lookRequest) {
+      this.lookSide = this.lookRequest === 'right' ? 1 : -1;
+      this.lookUntil = time + 1.7;
+      this.nextGlance = time + 5 + Math.random() * 4;
+      this.lookRequest = null;
+    } else if ((this.panels.left || this.panels.right) && time >= this.nextGlance && time >= this.lookUntil) {
+      const right = this.panels.right && (!this.panels.left || Math.random() < 0.5);
+      this.lookSide = right ? 1 : -1;
+      this.lookUntil = time + 0.7 + Math.random() * 0.5;
+      this.nextGlance = time + 4 + Math.random() * 5;
+    }
+    const looking = time < this.lookUntil;
+    this.yaw += ((looking ? this.lookSide * 0.42 : 0) - this.yaw) * ease(dt, looking ? 7 : 4);
+
     // Eye darts: quick small glances, returning to the viewer most of the time.
-    if (time >= this.nextDart) {
+    if (looking) {
+      // Eyes lead the head toward the panel. Positive gaze is the viewer's right.
+      this.gazeTargetX = this.lookSide * 0.55;
+      this.gazeTargetY = -0.05;
+      this.nextDart = this.lookUntil;
+    } else if (time >= this.nextDart) {
       const away = Math.random() < (thinking ? 0.2 : 0.4);
       this.gazeTargetX = away ? (Math.random() * 2 - 1) * 0.22 : 0;
       this.gazeTargetY = away ? (Math.random() * 2 - 1) * 0.12 : 0;

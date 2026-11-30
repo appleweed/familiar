@@ -210,15 +210,18 @@ export class Avatar {
 
   private headEnergy = 0;
   private headNod = 0;
+  /** Radians; positive turns toward the viewer's right. */
+  private headYaw = 0;
 
   /**
    * Makes the head livelier while talking.
    * @param energy 0..1, widens the idle drift
    * @param nod    0..1, a brief downward dip on stressed syllables
    */
-  setHeadMotion(energy: number, nod: number): void {
+  setHeadMotion(energy: number, nod: number, yaw = 0): void {
     this.headEnergy = energy;
     this.headNod = nod;
+    this.headYaw = yaw;
   }
 
   private updateSway(time: number): void {
@@ -228,7 +231,7 @@ export class Avatar {
     const talk = 0.028 * this.headEnergy;
     this.swayEuler.set(
       a * 0.6 * Math.sin(time * 0.71) + a * 0.3 * Math.sin(time * 1.93) + talk * Math.sin(time * 3.1) + 0.06 * this.headNod,
-      a * Math.sin(time * 0.43) + a * 0.4 * Math.sin(time * 1.17) + talk * Math.sin(time * 2.3),
+      a * Math.sin(time * 0.43) + a * 0.4 * Math.sin(time * 1.17) + talk * Math.sin(time * 2.3) + this.headYaw,
       a * 0.4 * Math.sin(time * 0.59),
     );
     this.swayQuat.setFromEuler(this.swayEuler);
