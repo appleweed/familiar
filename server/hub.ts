@@ -83,6 +83,7 @@ export class Hub {
       for (const [side, panel] of this.panels) ws.send(JSON.stringify({ type: 'panel', side, ...panel }));
       ws.send(JSON.stringify({ type: 'stage', op: 'tune', values: tuningOverrides() }));
       for (const object of this.objects.values()) ws.send(JSON.stringify({ type: 'stage', op: 'object', ...object }));
+      if (this.voice) ws.send(JSON.stringify({ type: 'stage', op: 'voice', ...this.voice }));
       if (this.backdrop) ws.send(JSON.stringify({ type: 'stage', op: 'backdrop', url: this.backdrop }));
 
       ws.on('message', (raw) => {
@@ -200,6 +201,14 @@ export class Hub {
   // What the agent has put in the scene. Kept so a reloaded page gets it back.
   private readonly objects = new Map<string, StageObject>();
   private backdrop: string | null = null;
+  /** The voice the agent chose, if any; otherwise the server default is used. */
+  private voice: { provider: string; voice?: string } | null = null;
+
+  setVoice(provider: string, voice: string | undefined): void {
+    this.requireOpenPage();
+    this.voice = provider ? { provider, voice } : null;
+    this.send({ type: 'stage', op: 'voice', provider, voice });
+  }
   private readonly problems: string[] = [];
 
   showObject(object: StageObject): void {

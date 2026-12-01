@@ -4,3 +4,5 @@ dist/
 public/decoders/
 .playwright-mcp/
 .cache/
+dist-server/
+release/

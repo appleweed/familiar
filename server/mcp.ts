@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { AssetError, generateSound, registerAsset } from './assets.js';
 import { AvatarUnavailable, type Hub } from './hub.js';
 import { describeTuning, setTuning } from './tuning.js';
+import { kokoroVoices } from './tts-kokoro.js';
 
 // Mirrors EXPRESSIONS in src/face.ts, which holds the matching face presets.
 const EXPRESSIONS = ['neutral', 'happy', 'surprised', 'concerned', 'curious', 'thinking'] as const;
@@ -269,6 +270,37 @@ function buildServer(hub: Hub): McpServer {
       try {
         hub.stage({ op: 'stand' });
         return text('Standing up.');
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'set_voice',
+    {
+      title: 'Change the voice',
+      description:
+        'Switches the voice used for everything said from now on. Two providers: "kokoro" is a free voice model ' +
+        'running on this computer (voice names look like af_heart, af_bella, am_michael, bf_emma, bm_george: a for ' +
+        'American or b for British, f for female or m for male); "elevenlabs" is the cloud voice (voice is an ' +
+        'ElevenLabs voice ID, or leave it out for the configured one). "default" goes back to what the app is set ' +
+        'up with. The first sentence in a local voice can take a few seconds while the model loads. Call with ' +
+        'provider "kokoro" and voice "list" to get the local voice names.',
+      inputSchema: {
+        provider: z.enum(['kokoro', 'elevenlabs', 'default']).describe('Which voice service.'),
+        voice: z.string().max(80).optional().describe('Which voice within it. Leave out for that provider\'s default.'),
+      },
+    },
+    async ({ provider, voice }) => {
+      try {
+        if (provider === 'kokoro') {
+          const names = await kokoroVoices();
+          if (voice === 'list') return text(`Local voices: ${names.join(', ')}`);
+          if (voice && !names.includes(voice)) return text(`No local voice called "${voice}". Available: ${names.join(', ')}`, true);
+        }
+        hub.setVoice(provider === 'default' ? '' : provider, voice);
+        return text(`Voice set to ${provider}${voice ? ` (${voice})` : ''}. It applies from the next thing said.`);
       } catch (err) {
         return failure(err);
       }

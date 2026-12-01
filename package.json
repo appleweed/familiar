@@ -7,11 +7,15 @@
     "dev": "concurrently -n web,tts -c cyan,magenta \"vite\" \"tsx watch --include .env server/index.ts\"",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "postinstall": "node scripts/copy-decoders.mjs"
+    "postinstall": "node scripts/copy-decoders.mjs",
+    "build:app": "vite build && esbuild server/index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/index.mjs",
+    "app": "npm run build:app && electron .",
+    "dist": "npm run build:app && electron-builder --win dir"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "dotenv": "^16.4.5",
+    "kokoro-js": "^1.2.1",
     "three": "^0.170.0",
     "ws": "^8.18.0",
     "zod": "^4.6.7"
@@ -21,8 +25,35 @@
     "@types/three": "^0.170.0",
     "@types/ws": "^8.5.13",
     "concurrently": "^9.1.0",
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.0",
     "tsx": "^4.19.2",
     "typescript": "^5.6.3",
     "vite": "^5.4.11"
+  },
+  "main": "electron/main.mjs",
+  "description": "Talk with a coding agent through an animated character",
+  "author": "ClaudeTalk",
+  "build": {
+    "appId": "app.claudetalk.desktop",
+    "productName": "ClaudeTalk",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "dist-server/**",
+      "electron/**",
+      "package.json"
+    ],
+    "asar": false,
+    "npmRebuild": false,
+    "win": {
+      "target": [
+        "dir"
+      ],
+      "signAndEditExecutable": false
+    }
   }
 }

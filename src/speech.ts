@@ -50,6 +50,23 @@ export class Speaker {
 
   private rig: RigProfile | undefined;
 
+  /**
+   * Which voice to ask the server for, from the page address: ?voice=kokoro for the local
+   * voice, ?voice=kokoro:af_bella for one of its voices, ?voice=elevenlabs or
+   * ?voice=elevenlabs:<voice id> for the cloud one. Without it the server's default is used.
+   */
+  private voiceQuery = Speaker.query(...((new URLSearchParams(location.search).get('voice') ?? '').split(':') as [string, string?]));
+
+  private static query(provider: string, voice?: string): string {
+    if (provider !== 'kokoro' && provider !== 'elevenlabs') return '';
+    return `?provider=${provider}${voice ? `&voice=${encodeURIComponent(voice)}` : ''}`;
+  }
+
+  /** Changes the voice for everything said from now on. An empty provider goes back to the server's default. */
+  setVoice(provider: string, voice?: string): void {
+    this.voiceQuery = Speaker.query(provider, voice);
+  }
+
   /** Mouth shapes come out in this rig's own shape names; undefined means ARKit. */
   setRig(rig: RigProfile | undefined): void {
     this.rig = rig;
@@ -134,7 +151,7 @@ export class Speaker {
     const generation = this.generation;
     const requestedAt = performance.now();
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const ws = new WebSocket(`${proto}://${location.host}/tts`);
+    const ws = new WebSocket(`${proto}://${location.host}/tts${this.voiceQuery}`);
     this.socket = ws;
 
     return new Promise<SpeakResult>((resolve) => {

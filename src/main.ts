@@ -209,6 +209,8 @@ function handleStage(msg: Record<string, unknown>): void {
   } else if (msg.op === 'camera') {
     shot = msg.shot === 'wide' ? 'wide' : 'close';
     wideUntil = 0;
+  } else if (msg.op === 'voice') {
+    speaker.setVoice(str(msg.provider), str(msg.voice) || undefined);
   } else if (msg.op === 'tune') {
     // One value, or every saved one at once when the page connects. null puts a default back.
     const values = (msg.values && typeof msg.values === 'object' ? msg.values : { [str(msg.key)]: msg.value }) as Record<string, unknown>;
@@ -553,7 +555,8 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
-startBtn.addEventListener('click', () => {
+function start(): void {
+  if (started) return;
   if (browserEars ? !Ears.supported : !ScribeEars.supported) {
     setStatus(browserEars ? 'This browser has no speech recognition. Use Chrome or Edge.' : 'This browser cannot capture the microphone.', true);
     return;
@@ -566,7 +569,10 @@ startBtn.addEventListener('click', () => {
   muteBtn.hidden = false;
   setState('idle');
   setStatus('Started. Run /talk in a Claude Code session to begin the conversation.');
-});
+}
+startBtn.addEventListener('click', start);
+// The desktop app may use sound and the microphone without a click, so it starts by itself.
+if (new URLSearchParams(location.search).get('autostart') === '1') start();
 
 // ---------------------------------------------------------------------------
 // Render loop: mouth from the voice, the rest of the face from face.ts.

@@ -1,11 +1,18 @@
-// Voice proxy: the page opens a WebSocket here, and this relays it to
-// ElevenLabs' streaming text-to-speech endpoint with the API key attached.
-// This file is the seam where another voice service would plug in.
+// Voice: the page opens a WebSocket here and gets speech back. Two providers
+// sit behind it and speak the same protocol to the page:
+//   elevenlabs  relayed to ElevenLabs' streaming endpoint with the API key attached
+//   kokoro      a local model on the CPU (tts-kokoro.ts): free, no account
+// TTS_PROVIDER in .env picks the default; the page can ask for either one with
+// ?provider= and ?voice= on the socket address.
 //
 // Page -> server:  {type:"text", text, flush?}   then   {type:"end"}
 // Server -> page:  ElevenLabs messages verbatim ({audio, alignment, isFinal...})
 //                  or {type:"error", message}
 import { WebSocket, type WebSocketServer } from 'ws';
+import { KOKORO_DEFAULT_VOICE, loadKokoro, serveKokoro } from './tts-kokoro.js';
+
+export type TtsProvider = 'elevenlabs' | 'kokoro';
+const DEFAULT_PROVIDER: TtsProvider = process.env.TTS_PROVIDER === 'kokoro' ? 'kokoro' : 'elevenlabs';
 
 const API_KEY = process.env.ELEVENLABS_API_KEY ?? '';
 const VOICE_ID = process.env.ELEVENLABS_VOICE_ID ?? '21m00Tcm4TlvDq8ikWAM';
@@ -15,10 +22,22 @@ const MODEL_ID = process.env.ELEVENLABS_MODEL_ID ?? 'eleven_flash_v2_5';
 // scheduled the moment they arrive.
 const OUTPUT_FORMAT = 'pcm_24000';
 
-export const ttsSummary = `model ${MODEL_ID}, key ${API_KEY ? 'loaded' : 'MISSING'}`;
+export const ttsSummary =
+  DEFAULT_PROVIDER === 'kokoro' ? `local Kokoro, voice ${KOKORO_DEFAULT_VOICE}` : `model ${MODEL_ID}, key ${API_KEY ? 'loaded' : 'MISSING'}`;
+
+// Load the local model before the first sentence is asked for, so that one is not kept waiting.
+if (DEFAULT_PROVIDER === 'kokoro') loadKokoro().catch((err) => console.error('[kokoro]', err));
 
 export function attachTts(wss: WebSocketServer): void {
-  wss.on('connection', (client) => {
+  wss.on('connection', (client, req) => {
+    const query = new URL(req.url ?? '/', 'http://localhost').searchParams;
+    const asked = query.get('provider');
+    const provider: TtsProvider = asked === 'kokoro' || asked === 'elevenlabs' ? asked : DEFAULT_PROVIDER;
+    if (provider === 'kokoro') {
+      serveKokoro(client, query.get('voice') ?? KOKORO_DEFAULT_VOICE);
+      return;
+    }
+
     const fail = (message: string) => {
       if (client.readyState === WebSocket.OPEN) {
         client.send(JSON.stringify({ type: 'error', message }));
@@ -32,7 +51,7 @@ export function attachTts(wss: WebSocketServer): void {
     }
 
     const url =
-      `wss://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(VOICE_ID)}/stream-input` +
+      `wss://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(query.get('voice') ?? VOICE_ID)}/stream-input` +
       `?model_id=${encodeURIComponent(MODEL_ID)}&output_format=${OUTPUT_FORMAT}&sync_alignment=true`;
     const upstream = new WebSocket(url, { headers: { 'xi-api-key': API_KEY } });
 
