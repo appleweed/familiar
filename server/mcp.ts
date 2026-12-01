@@ -7,6 +7,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { z } from 'zod';
 import { AssetError, generateSound, registerAsset } from './assets.js';
 import { AvatarUnavailable, type Hub } from './hub.js';
+import { describeTuning, setTuning } from './tuning.js';
 
 // Mirrors EXPRESSIONS in src/face.ts, which holds the matching face presets.
 const EXPRESSIONS = ['neutral', 'happy', 'surprised', 'concerned', 'curious', 'thinking'] as const;
@@ -15,6 +16,13 @@ const EXPRESSIONS = ['neutral', 'happy', 'surprised', 'concerned', 'curious', 't
 const PLACES = ['left', 'right', 'front', 'behind-left', 'behind-right'] as const;
 const EFFECTS = ['sparkles', 'confetti', 'smoke', 'fire', 'burst'] as const;
 const SIZES = { small: 0.22, medium: 0.36, large: 0.55 } as const;
+// Floor spots for objects that stand in the room, in metres: x to the viewer's right, z toward the viewer.
+// The character starts at 0,0 and walks to left (-1.4), right (1.4) and back (z -1.8).
+const FLOOR_SPOTS: Record<string, [number, number]> = {
+  left: [-0.95, -0.35], right: [0.95, -0.35], front: [0, 0.9], back: [0, -1.6],
+  'back-left': [-1.4, -1.6], 'back-right': [1.4, -1.6], 'behind-left': [-1.4, -1.6], 'behind-right': [1.4, -1.6],
+};
+const DISPLAY_PLACE: Record<string, (typeof PLACES)[number]> = { back: 'behind-right', 'back-left': 'behind-left', 'back-right': 'behind-right' };
 
 // Kept under a minute so one call stays inside typical MCP tool time limits.
 const DEFAULT_WAIT_SECONDS = 45;
@@ -69,6 +77,11 @@ function buildServer(hub: Hub): McpServer {
             'The look on the character\'s face while saying this (default neutral). Match it to the words and vary it ' +
               'across the conversation, the way a person\'s face changes as they talk.',
           ),
+        walk_to: z
+          .string()
+          .max(40)
+          .optional()
+          .describe('Start walking somewhere as the words begin, to walk and talk at once: center, left, right, back, or an object name. A separate walk_to call can only happen before or after speech.'),
         wait_for_reply: z
           .boolean()
           .optional()
@@ -81,8 +94,9 @@ function buildServer(hub: Hub): McpServer {
           .describe(`How long to wait for an answer (default ${DEFAULT_WAIT_SECONDS}).`),
       },
     },
-    async ({ text: words, expression, wait_for_reply, wait_seconds }, extra) => {
+    async ({ text: words, expression, walk_to, wait_for_reply, wait_seconds }, extra) => {
       try {
+        if (walk_to) hub.stage({ op: 'walk', place: walk_to });
         const outcome = await hub.speak(words, expression, extra.signal);
         if (wait_for_reply === false && !outcome.interrupted) return text('Spoken.');
         const seconds = wait_seconds ?? DEFAULT_WAIT_SECONDS;
@@ -160,25 +174,44 @@ function buildServer(hub: Hub): McpServer {
       description:
         'Brings a 3D model into the scene beside the character, who turns to look at it. The model is a .glb file on ' +
         'this machine that you made or fetched with your other tools: export one from Blender, or use a 3D generator ' +
-        'or an asset library. This tool only displays it; it does not create anything. The object pops in, is scaled ' +
-        'to fit its spot whatever its real size, floats gently, and plays any animation in the file. Calling it again ' +
-        'with the same name replaces that object. Remove it with remove_object when it is no longer being discussed.',
+        'or an asset library. This tool only displays it; it does not create anything. By default the object stands ' +
+        'on the floor at its real size (model it in metres, with its base at the origin), which is how to build up a ' +
+        'scene: furniture, props, set pieces. The camera pulls back for a few seconds to show it in the room; use ' +
+        'set_camera to keep the wide view. With placement "display" it instead floats beside the character as a ' +
+        'show-and-tell piece, scaled to fit, visible in the close-up. Any animation in the file plays. Calling it ' +
+        'again with the same name replaces that object. Remove it with remove_object when it is no longer needed.',
       inputSchema: {
         name: z.string().min(1).max(40).describe('A short name for this object, used to replace or remove it and to aim effects at it.'),
         file: z.string().min(1).describe('Full path to a .glb file on this machine.'),
+        placement: z.enum(['floor', 'display']).optional().describe('floor (default): standing in the room at real size. display: floating beside the character.'),
         place: z
-          .enum(PLACES)
+          .enum(['left', 'right', 'front', 'back', 'back-left', 'back-right'])
           .optional()
-          .describe("Where it appears, from the viewer's point of view (default right). front is low, in front of the character; the behind places are further back and partly hidden by panels."),
-        size: z.enum(['small', 'medium', 'large']).optional().describe('How big it looks on screen (default medium).'),
+          .describe("Where, from the viewer's point of view (default right). On the floor, left and right are just beside where the character starts, and the back places are along the back of the room."),
+        x: z.number().min(-6).max(6).optional().describe('Floor only: exact position in metres to the viewer\'s right of the room centre, instead of a named place.'),
+        z: z.number().min(-8).max(3).optional().describe('Floor only: exact position in metres toward the viewer (negative is further back).'),
+        turn_degrees: z.number().min(-360).max(360).optional().describe('Floor only: turn about the vertical axis. 0 keeps the model as exported; a model whose front faces -Y in Blender faces the viewer.'),
+        scale: z.number().min(0.01).max(100).optional().describe('Floor only: multiplier on the real size (default 1).'),
+        size: z.enum(['small', 'medium', 'large']).optional().describe('Display only: how big it looks on screen (default medium).'),
         spin: z.boolean().optional().describe('Turn slowly so every side is seen (default false: it sways a little).'),
       },
     },
-    async ({ name, file, place, size, spin }) => {
+    async ({ name, file, placement, place, x, z: depth, turn_degrees, scale, size, spin }) => {
       try {
         const url = registerAsset(file, 'model');
-        hub.showObject({ name, url, place: place ?? 'right', size: SIZES[size ?? 'medium'], spin: spin ?? false });
-        return text(`Showing "${name}" at ${place ?? 'right'}. If it fails to load, the next speak or listen result will say so.`);
+        const where = place ?? 'right';
+        const display = (DISPLAY_PLACE[where] ?? where) as (typeof PLACES)[number];
+        if (placement === 'display') {
+          hub.showObject({ name, url, place: display, size: SIZES[size ?? 'medium'], spin: spin ?? false });
+          return text(`Displaying "${name}" at ${where}. If it fails to load, the next speak or listen result will say so.`);
+        }
+        const spot = FLOOR_SPOTS[where];
+        const floor = { x: x ?? spot[0], z: depth ?? spot[1], turn: ((turn_degrees ?? 0) * Math.PI) / 180, scale: scale ?? 1 };
+        hub.showObject({ name, url, place: display, size: SIZES.medium, spin: spin ?? false, floor });
+        return text(
+          `"${name}" is on the floor at x ${floor.x}, z ${floor.z}. The close-up may not show it: use set_camera wide to keep the room in view. ` +
+            'If it fails to load, the next speak or listen result will say so.',
+        );
       } catch (err) {
         return failure(err);
       }
@@ -197,6 +230,97 @@ function buildServer(hub: Hub): McpServer {
         const gone = hub.removeObject(name ?? 'all');
         const left = hub.objectNames();
         return text(gone.length ? `Removed: ${gone.join(', ')}.` : `No such object. In the scene: ${left.join(', ') || 'nothing'}.`);
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'sit',
+    {
+      title: 'Sit down on something',
+      description:
+        'The character walks to an object standing on the floor, turns, and sits down on it; it stays seated, and ' +
+        'can talk and gesture, until you call stand or walk_to. The object must have been placed with show_object ' +
+        'on the floor. A seat about 0.45 metres high fits best, with its front facing the way the object faces. It ' +
+        'returns at once: walking over and sitting takes several seconds.',
+      inputSchema: { on: z.string().min(1).max(40).describe('The name of the object to sit on.') },
+    },
+    async ({ on }) => {
+      try {
+        if (!hub.objectNames().includes(on)) return text(`No object called "${on}". In the scene: ${hub.objectNames().join(', ') || 'nothing'}.`, true);
+        hub.stage({ op: 'sit', on });
+        return text(`Going to sit on "${on}".`);
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'stand',
+    {
+      title: 'Stand up',
+      description: 'The character gets up from where it is sitting. walk_to also does this before walking.',
+      inputSchema: {},
+    },
+    async () => {
+      try {
+        hub.stage({ op: 'stand' });
+        return text('Standing up.');
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'tune',
+    {
+      title: 'Adjust the animation live',
+      description:
+        'For shaping how the character moves while the person watches: changes a number on the running page at ' +
+        'once, with no reload, and saves it in tuning.json so it stays. Call it with no arguments to list every ' +
+        'setting with its current value. Two kinds of key. Named settings, such as walk_speed_scale, gesture_size, ' +
+        'head_sway, the cross-fade times between sitting clips, camera rates and the object pop-in. And pose ' +
+        'corrections on any bone, as bone.<Name>.<when>.<axis> in degrees, for example bone.LeftForeArm.seated.x: ' +
+        'Name is a Mixamo bone (Hips, Spine, Spine1, Spine2, Neck, Head, LeftShoulder, LeftArm, LeftForeArm, ' +
+        'LeftHand, LeftUpLeg, LeftLeg, LeftFoot, the Right ones, and fingers such as LeftHandIndex1); when is ' +
+        "always, standing, walking or seated; the axes are the character's own: x runs side to side (negative " +
+        'swings a hanging limb forward and up), y is vertical (a twist), z points the way it faces (a sideways ' +
+        'lean, with opposite signs on the left and right sides). Change one thing at a time and ask how it looks.',
+      inputSchema: {
+        key: z.string().max(80).optional().describe('The setting or bone correction to change. Leave out to list everything.'),
+        value: z.number().optional().describe('The new value. Leave out, with a key, to put that one back to its default.'),
+      },
+    },
+    async ({ key, value }) => {
+      try {
+        if (!key) return text(describeTuning());
+        if (!setTuning(key, value ?? null)) return text(`Unknown key "${key}". Call tune with no arguments to see what can be changed.`, true);
+        hub.tune(key, value ?? null);
+        return text(value === undefined ? `${key} is back to its default.` : `${key} = ${value}, saved.`);
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'set_camera',
+    {
+      title: 'Choose the camera shot',
+      description:
+        'close (the default) frames the character from the waist up for talking. wide frames the whole scene: the ' +
+        'character at full height and every object standing in the room. Use wide while building or presenting a ' +
+        'scene and go back to close for conversation. Walking pulls the camera back on its own.',
+      inputSchema: { shot: z.enum(['close', 'wide']).describe('Which shot.') },
+    },
+    async ({ shot }) => {
+      try {
+        hub.stage({ op: 'camera', shot });
+        return text(`Camera: ${shot}.`);
       } catch (err) {
         return failure(err);
       }

@@ -3,6 +3,7 @@
 // elsewhere (Blender, a 3D generator, a sound model); this only shows them.
 import * as THREE from 'three';
 import type { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { T } from './tuning';
 
 export const PLACES = ['left', 'right', 'front', 'behind-left', 'behind-right'] as const;
 export type Place = (typeof PLACES)[number];
@@ -16,6 +17,8 @@ export interface ObjectSpec {
   /** Height as a fraction of what the camera sees at the character's distance. */
   size: number;
   spin: boolean;
+  /** Set for an object that stands in the room: floor position in metres, turn in radians, and a multiplier on its real size. Without it the object floats at its place as a display piece. */
+  floor?: { x: number; z: number; turn: number; scale: number };
 }
 
 /** Where each place sits: x and y as fractions of the visible half-width and half-height, z in metres toward the camera. */
@@ -74,6 +77,22 @@ const RECIPES: Record<Effect, Recipe> = {
 };
 
 const MAX_PARTICLES = 400;
+
+/**
+ * Size of an object while it appears, for s from 0 (nothing) to 1 (settled): it swells
+ * past full size, dips a little under, and settles, like a cartoon bubble. Returns the
+ * sideways and upward scale separately, so it stretches tall on the way up and squashes
+ * as it lands. Leaving is a plain shrink.
+ */
+function popScale(s: number, leaving: boolean): { side: number; up: number } {
+  if (leaving) return { side: s * s, up: s * s };
+  if (s >= 1) return { side: 1, up: 1 };
+  // A damped bounce: peaks a third of the way through (18% over by default), dips slightly under at two thirds.
+  const damping = -3 * Math.log(Math.min(0.9, Math.max(0.01, T.pop_overshoot)));
+  const size = 1 - Math.exp(-damping * s) * Math.cos(3 * Math.PI * s);
+  const stretch = 0.14 * Math.exp(-4 * s) * Math.sin(3 * Math.PI * s + 0.6);
+  return { side: size * (1 - stretch * 0.5), up: size * (1 + stretch) };
+}
 
 class Emitter {
   readonly points: THREE.Points;
@@ -252,6 +271,11 @@ export class Stage {
     return this.props.get(name)?.holder.position;
   }
 
+  /** Floor position and facing of an object standing in the room, for sitting on it. */
+  objectOnFloor(name: string): { x: number; z: number; turn: number } | undefined {
+    return this.props.get(name)?.spec.floor;
+  }
+
   /** Half the height the camera sees at the given depth, in metres. */
   private halfHeight(z: number): number {
     return Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2) * Math.max(0.1, this.home.z - z);
@@ -307,9 +331,29 @@ export class Stage {
       prop.mixer = new THREE.AnimationMixer(model);
       for (const clip of gltf.animations) prop.mixer.clipAction(clip).play();
     }
-    pivot.userData.extent = Math.max(...box.getSize(new THREE.Vector3()).toArray());
+    const size = box.getSize(new THREE.Vector3());
+    pivot.userData.extent = Math.max(...size.toArray());
+    pivot.userData.height = size.y;
+    pivot.userData.width = Math.max(size.x, size.z);
     this.props.set(spec.name, prop);
     this.handlers.onObject(spec.place);
+  }
+
+  /** The stretch of floor the standing objects cover, for framing a shot of the whole scene. */
+  floorExtent(): { minX: number; maxX: number; minZ: number; maxZ: number; top: number } | undefined {
+    let out: { minX: number; maxX: number; minZ: number; maxZ: number; top: number } | undefined;
+    for (const prop of this.props.values()) {
+      const f = prop.spec.floor;
+      if (!f || prop.leaving) continue;
+      const half = ((prop.model.userData.width as number) * f.scale) / 2;
+      out ??= { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity, top: 0 };
+      out.minX = Math.min(out.minX, f.x - half);
+      out.maxX = Math.max(out.maxX, f.x + half);
+      out.minZ = Math.min(out.minZ, f.z - half);
+      out.maxZ = Math.max(out.maxZ, f.z + half);
+      out.top = Math.max(out.top, (prop.model.userData.height as number) * f.scale);
+    }
+    return out;
   }
 
   removeObject(name: string | 'all'): void {
@@ -369,18 +413,31 @@ export class Stage {
   update(time: number, dt: number, viewportHeight: number): void {
     const target = new THREE.Vector3();
     for (const prop of [...this.props.values()]) {
-      prop.shown = THREE.MathUtils.clamp(prop.shown + (prop.leaving ? -dt * 3.2 : dt * 2.2), 0, 1);
+      prop.shown = THREE.MathUtils.clamp(prop.shown + (prop.leaving ? -dt * 3.2 : dt / Math.max(0.05, T.pop_seconds)), 0, 1);
       if (prop.leaving && prop.shown === 0) {
         this.dropNow(prop.spec.name);
+        continue;
+      }
+      const floor = prop.spec.floor;
+      if (floor) {
+        // Standing in the room: real size, feet on the ground, no floating.
+        const pop = popScale(prop.shown, prop.leaving);
+        const side = Math.max(0.0001, floor.scale * pop.side);
+        const up = Math.max(0.0001, floor.scale * pop.up);
+        prop.holder.scale.set(side, up, side);
+        // The base stays on the floor while it stretches and squashes.
+        prop.holder.position.set(floor.x, ((prop.model.userData.height as number) * up) / 2, floor.z);
+        if (prop.spec.spin) prop.model.rotation.y += dt * 0.6;
+        else prop.model.rotation.y = floor.turn;
+        prop.mixer?.update(dt);
         continue;
       }
       this.anchor(prop.spec.place, target);
       const halfH = this.halfHeight(target.z);
       const scale = (prop.spec.size * 2 * halfH) / (prop.model.userData.extent as number);
       // Pop in with a little overshoot; shrink away plainly.
-      const s = prop.shown;
-      const pop = prop.leaving ? s * s : 1 + 2.4 * (s - 1) ** 3 + 1.4 * (s - 1) ** 2;
-      prop.holder.scale.setScalar(Math.max(0.0001, scale * pop));
+      const pop = popScale(prop.shown, prop.leaving);
+      prop.holder.scale.set(Math.max(0.0001, scale * pop.side), Math.max(0.0001, scale * pop.up), Math.max(0.0001, scale * pop.side));
       prop.holder.position.copy(target);
       prop.holder.position.y += Math.sin(time * 1.1 + prop.phase) * halfH * 0.012;
       if (prop.spec.spin) prop.model.rotation.y += dt * 0.6;

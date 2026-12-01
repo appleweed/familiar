@@ -3,10 +3,12 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ARKIT_SHAPES, Avatar, getLoader } from './avatar';
 import { Ears, type EarsHandlers, type Listener } from './ears';
 import { Locomotion } from './locomotion';
+import { Posture } from './posture';
 import { ScribeEars } from './ears-scribe';
 import { Panels, type Side } from './panels';
 import { EXPRESSIONS, Face, type Expression } from './face';
 import { Speaker } from './speech';
+import { T, applyTune, boneOffsets } from './tuning';
 import { EFFECTS, PLACES, Stage, type Effect, type Place } from './stage';
 
 type AvatarState = 'idle' | 'listening' | 'thinking' | 'speaking';
@@ -74,6 +76,8 @@ const speaker = new Speaker();
 const face = new Face();
 let avatar: Avatar | undefined;
 let walker: Locomotion | undefined;
+const poseWeights = { always: 1, standing: 1, walking: 0, seated: 0 };
+let posture: Posture | undefined;
 /** Metres per second at full stride, read off the walk clip. */
 let walkSpeed = 1;
 
@@ -81,9 +85,17 @@ let walkSpeed = 1;
 // both the character and the destination in view while walking.
 /** The close-up as an offset from the character's feet, and its size. */
 const closeOffset = new THREE.Vector3(0, 1.3, 0);
+/** The same close-up measured from the head, so it follows the character down into a seat. */
+const headOffset = new THREE.Vector3();
+const headNow = new THREE.Vector3();
 let closeRadius = 0.45;
 const view = { center: new THREE.Vector3(0, 1.3, 0), radius: 0.45 };
 const wanted = { center: new THREE.Vector3(), radius: 0 };
+/** The shot the agent asked for: close on the character, or wide on the whole scene. */
+let shot: 'close' | 'wide' = 'close';
+/** A wide shot is also held until this time (seconds on the render clock) after something is placed in the room. */
+let wideUntil = 0;
+let now = 0;
 /** How long after stopping before the camera moves back in, in seconds. */
 const SETTLE = 0.35;
 
@@ -97,18 +109,31 @@ function distanceFor(radius: number): number {
 function updateCamera(dt: number, snap = false): void {
   if (!avatar) return;
   const pos = avatar.root.position;
-  const wide = walker !== undefined && (walker.moving || walker.settledFor < SETTLE);
-  if (wide && walker) {
+  const walking = walker !== undefined && (walker.moving || walker.settledFor < SETTLE || posture?.transitioning === true);
+  if (walker && (walking || shot === 'wide' || now < wideUntil)) {
+    // Everything that should be in frame: the character, where it is going, and what stands in the room.
     const h = avatar.height;
-    const span = Math.hypot(walker.target.x - pos.x, walker.target.z - pos.z);
-    wanted.center.set((pos.x + walker.target.x) / 2, h * 0.52, (pos.z + walker.target.z) / 2);
-    wanted.radius = Math.max(h * 0.62, span / 2 + h * 0.45);
+    let minX = Math.min(pos.x, walker.target.x);
+    let maxX = Math.max(pos.x, walker.target.x);
+    let minZ = Math.min(pos.z, walker.target.z);
+    let maxZ = Math.max(pos.z, walker.target.z);
+    let top = h;
+    const room = walking && shot !== 'wide' && now >= wideUntil ? undefined : stage.floorExtent();
+    if (room) {
+      minX = Math.min(minX, room.minX);
+      maxX = Math.max(maxX, room.maxX);
+      minZ = Math.min(minZ, room.minZ);
+      maxZ = Math.max(maxZ, room.maxZ);
+      top = Math.max(top, room.top);
+    }
+    wanted.center.set((minX + maxX) / 2, top * 0.52, (minZ + maxZ) / 2);
+    wanted.radius = Math.max(top * 0.62, Math.hypot(maxX - minX, maxZ - minZ) / 2 + h * 0.45);
   } else {
-    wanted.center.copy(pos).add(closeOffset);
+    wanted.center.copy(avatar.headPosition(headNow)).add(headOffset);
     wanted.radius = closeRadius;
   }
   // Pull back briskly so the first step is seen; move in more gently.
-  const k = snap ? 1 : 1 - Math.exp(-dt * (wanted.radius > view.radius ? 3.2 : 2.1));
+  const k = snap ? 1 : 1 - Math.exp(-dt * (wanted.radius > view.radius ? T.camera_pull_back_rate : T.camera_push_in_rate));
   view.center.lerp(wanted.center, k);
   view.radius += (wanted.radius - view.radius) * k;
   const dist = distanceFor(view.radius);
@@ -128,6 +153,20 @@ function setHome(): void {
 const WALK_PLACES: Record<string, [number, number]> = { center: [0, 0], left: [-1.4, 0], right: [1.4, 0], back: [0, -1.8] };
 
 function walkTo(place: string): void {
+  // Seated: get up first, then go.
+  if (posture?.active) posture.stand(() => walkNow(place));
+  else walkNow(place);
+}
+
+function sitOn(name: string): void {
+  const seat = stage.objectOnFloor(name);
+  if (!posture?.canSit) sendLink({ type: 'stage-problem', message: 'This character has no sitting animation loaded.' });
+  else if (!seat) sendLink({ type: 'stage-problem', message: `There is no object called "${name}" standing on the floor to sit on.` });
+  else if (posture.active) posture.stand(() => posture?.sit(seat.x, seat.z, seat.turn));
+  else posture.sit(seat.x, seat.z, seat.turn);
+}
+
+function walkNow(place: string): void {
   if (!walker || !avatar) return;
   const spot = WALK_PLACES[place];
   if (spot) {
@@ -147,7 +186,7 @@ function walkTo(place: string): void {
 // Objects, effects, sounds and backdrop the agent brings in.
 const stage = new Stage(scene, camera, () => getLoader(renderer), $('#backdrop'), {
   onObject: (place) => {
-    if (place !== 'front') face.lookToward(place.endsWith('left') ? 'left' : 'right');
+    if (place !== 'front' && shot === 'close') face.lookToward(place.endsWith('left') ? 'left' : 'right');
   },
   onProblem: (message) => {
     setStatus(message, true);
@@ -163,7 +202,22 @@ function handleStage(msg: Record<string, unknown>): void {
   const ours = url.startsWith('/asset/');
   if (msg.op === 'object' && ours && str(msg.name)) {
     const place = PLACES.find((p) => p === msg.place) ?? 'right';
-    void stage.showObject({ name: str(msg.name), url, place: place as Place, size: num(msg.size, 0.36), spin: msg.spin === true });
+    const f = msg.floor as Record<string, unknown> | undefined;
+    const floor = f && typeof f === 'object' ? { x: num(f.x, 0), z: num(f.z, 0), turn: num(f.turn, 0), scale: num(f.scale, 1) } : undefined;
+    void stage.showObject({ name: str(msg.name), url, place: place as Place, size: num(msg.size, 0.36), spin: msg.spin === true, floor });
+    // Show the room for a moment, so the new arrival is seen in place.
+    if (floor) wideUntil = now + 4.5;
+  } else if (msg.op === 'camera') {
+    shot = msg.shot === 'wide' ? 'wide' : 'close';
+    wideUntil = 0;
+  } else if (msg.op === 'tune') {
+    // One value, or every saved one at once when the page connects. null puts a default back.
+    const values = (msg.values && typeof msg.values === 'object' ? msg.values : { [str(msg.key)]: msg.value }) as Record<string, unknown>;
+    for (const [key, value] of Object.entries(values)) applyTune(key, typeof value === 'number' && Number.isFinite(value) ? value : null);
+  } else if (msg.op === 'sit') {
+    sitOn(str(msg.on));
+  } else if (msg.op === 'stand') {
+    posture?.stand();
   } else if (msg.op === 'walk') {
     walkTo(str(msg.place, 'center'));
   } else if (msg.op === 'remove') {
@@ -237,16 +291,19 @@ async function loadAvatar(source: string | File): Promise<void> {
     face.setOverrides(avatar.rig?.expressions);
     const framing = avatar.framing();
     closeOffset.copy(framing.center);
+    headOffset.copy(framing.center).sub(avatar.headPosition(headNow));
     closeRadius = framing.radius;
     walker = new Locomotion(avatar.root);
+    posture = new Posture(avatar, walker);
+    posture.load(renderer, '/animations').catch((err) => console.warn('[sit]', err));
     setHome();
     updateCamera(0, true);
     // Walking needs a skeleton and a clip; a bust or an unknown rig simply stays put.
     const walk = /(^|[^e])male/i.test(name) ? 'walk_male.glb' : 'walk_female.glb';
     avatar
       .loadClip('walk', `/animations/${walk}`, renderer)
-      .then((speed) => {
-        if (speed > 0.2) walkSpeed = speed;
+      .then((fitted) => {
+        if (fitted.speed > 0.2) walkSpeed = fitted.speed;
       })
       .catch((err) => console.warn('[walk]', err));
     showReport(name);
@@ -473,14 +530,26 @@ startBtn.addEventListener('click', () => {
 const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
   const dt = clock.getDelta();
+  now = clock.elapsedTime;
   if (avatar) {
     // mouthWeights() also refreshes speaker.level, which the face reads.
     avatar.setLayer('speech', speaker.mouthWeights());
     avatar.setLayer('face', face.update(clock.elapsedTime, dt, speaker.playing, speaker.level, state === 'thinking'));
     avatar.setHeadMotion(face.headEnergy, face.headNod, face.headYaw);
     if (walker) {
-      walker.update(dt, walkSpeed);
-      avatar.setClip('walk', walker.weight);
+      walker.update(dt, walkSpeed * T.walk_speed_scale);
+      const sitting = posture?.update(dt) ?? false;
+      // Leaving a seat, the walk fades in over the last of the stand-up, not from a dead stop.
+      if (!sitting) avatar.setClip('walk', Math.max(walker.weight, posture?.fading ?? 0), false, T.stand_to_walk_fade_seconds);
+      const settled = posture?.settled ?? 0;
+      avatar.setForearmLift(THREE.MathUtils.degToRad(T.seated_forearm_lift_degrees) * settled);
+      // How much each kind of bone correction applies right now.
+      poseWeights.seated = settled;
+      poseWeights.walking = walker.weight;
+      poseWeights.standing = (1 - settled) * (1 - walker.weight);
+      avatar.setBoneOffsets(boneOffsets.values(), poseWeights);
+      // Seated, the clip rests the hands in the lap; talking frees the arms to gesture.
+      avatar.setArmFreedom(sitting && speaker.playing);
       // The shadow-casting light travels with the character, so the shadow never leaves its patch.
       key.position.copy(avatar.root.position).add(KEY_OFFSET);
       key.target.position.copy(avatar.root.position).add(AIM);
@@ -493,7 +562,7 @@ renderer.setAnimationLoop(() => {
 });
 
 // Debug handle for poking at the scene from the browser console.
-Object.assign(window, { claudetalk: { scene, camera, speaker, face, stage, walkTo } });
+Object.assign(window, { claudetalk: { scene, camera, speaker, face, stage, walkTo, sitOn, stand: () => posture?.stand() } });
 
 resize();
 setState('idle');

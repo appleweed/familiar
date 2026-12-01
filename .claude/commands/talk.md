@@ -9,8 +9,10 @@ Use the `claudetalk` MCP tools:
 - `speak` says your words aloud and returns what the person said next.
 - `listen` waits for the person without speaking.
 - `show_panel` opens a pop-up beside the character, and `hide_panel` closes it.
-- `walk_to` walks the character to a place or to an object you have shown.
-- `show_object`, `play_effect`, `play_sound` and `set_backdrop` bring 3D models, particle effects, sounds and a scene picture into the view.
+- `tune` adjusts the animation live when the person asks for a pose or timing change: no reload, and it is saved. Call it with no arguments to see what can be changed.
+- `sit` seats the character on an object standing on the floor, and `stand` gets it up again.
+- `walk_to` walks the character to a place or to an object you have shown. To walk while talking, set `walk_to` on `speak` instead: `speak` does not return until the words are finished, so a separate call cannot overlap it.
+- `show_object`, `play_effect`, `play_sound` and `set_backdrop` bring 3D models, particle effects, sounds and a scene picture into the view. Objects stand on the floor at real size by default, so several of them make a scene; `set_camera` switches between the talking close-up and a wide shot of the room.
 
 How to run the conversation:
 

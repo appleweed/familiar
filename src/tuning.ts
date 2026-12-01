@@ -1,0 +1,78 @@
+// Numbers that shape the animation and can be changed while the page runs,
+// so a pose or a blend can be adjusted by eye without a reload. The server
+// keeps changes in tuning.json and hands them back to the page when it loads.
+//
+// Shared by the page and the server: keep this file free of browser APIs.
+
+/** Named settings and their defaults. */
+export const TUNING_DEFAULTS = {
+  /** How far the forearms are raised while seated, so hands resting on the knees do not sink into them. */
+  seated_forearm_lift_degrees: 6.3,
+  /** Multiplies the walking speed read off the walk clip. */
+  walk_speed_scale: 1,
+  /** Multiplies how big the arm gestures are while talking. */
+  gesture_size: 1,
+  /** Multiplies the idle drift of the head. */
+  head_sway: 1,
+  /** Seconds to cross-fade from the end of sitting down into the seated idle. */
+  sit_to_idle_fade_seconds: 0.45,
+  /** Seconds to cross-fade from the seated idle into standing up. */
+  idle_to_stand_fade_seconds: 0.55,
+  /** Seconds for the first steps of a walk to fade in over the end of standing up. */
+  stand_to_walk_fade_seconds: 0.7,
+  /** How briskly the camera pulls back to a wide shot (higher is faster). */
+  camera_pull_back_rate: 3.2,
+  /** How briskly the camera moves in to the close-up. */
+  camera_push_in_rate: 2.1,
+  /** How far past full size an object swells as it pops in (0.18 is 18%). */
+  pop_overshoot: 0.18,
+  /** How long an object's pop-in takes. */
+  pop_seconds: 0.69,
+};
+
+export type TuningKey = keyof typeof TUNING_DEFAULTS;
+
+/** The live values. Code reads these every frame. */
+export const T: Record<TuningKey, number> = { ...TUNING_DEFAULTS };
+
+/**
+ * A pose correction on one bone: "bone.<Name>.<when>.<axis>", in degrees.
+ * when: always, standing, walking or seated. Axes are the character's own:
+ * x is its side-to-side axis (negative swings a hanging limb forward and up),
+ * y is vertical (a twist), z points the way it faces (a sideways lean).
+ */
+export const BONE_KEY = /^bone\.([A-Za-z0-9_]+)\.(always|standing|walking|seated)\.([xyz])$/;
+
+export type PoseState = 'always' | 'standing' | 'walking' | 'seated';
+
+export interface BoneOffset {
+  bone: string;
+  when: PoseState;
+  x: number;
+  y: number;
+  z: number;
+}
+
+/** Bone corrections in force, by "Name.when". */
+export const boneOffsets = new Map<string, BoneOffset>();
+
+export function isTuningKey(key: string): boolean {
+  return key in TUNING_DEFAULTS || BONE_KEY.test(key);
+}
+
+/** Sets one value; null puts back the default. Returns false for an unknown key. */
+export function applyTune(key: string, value: number | null): boolean {
+  if (key in TUNING_DEFAULTS) {
+    const k = key as TuningKey;
+    T[k] = value ?? TUNING_DEFAULTS[k];
+    return true;
+  }
+  const m = BONE_KEY.exec(key);
+  if (!m) return false;
+  const id = `${m[1]}.${m[2]}`;
+  let entry = boneOffsets.get(id);
+  if (!entry) boneOffsets.set(id, (entry = { bone: m[1], when: m[2] as PoseState, x: 0, y: 0, z: 0 }));
+  entry[m[3] as 'x' | 'y' | 'z'] = value ?? 0;
+  if (entry.x === 0 && entry.y === 0 && entry.z === 0) boneOffsets.delete(id);
+  return true;
+}

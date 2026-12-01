@@ -7,6 +7,7 @@
 //                  | {type:"stage", op, ...}  objects, effects, sounds and backdrop (see src/stage.ts)
 // Page -> server:  {type:"stage-problem", message} | {type:"panel-closed", side} | {type:"ready"} | {type:"muted", muted} | {type:"heard", text} | {type:"spoke", id, interrupted, error?}
 import { WebSocket, type WebSocketServer } from 'ws';
+import { tuningOverrides } from './tuning.js';
 
 export type PanelSide = 'left' | 'right';
 
@@ -16,6 +17,7 @@ export interface StageObject {
   place: string;
   size: number;
   spin: boolean;
+  floor?: { x: number; z: number; turn: number; scale: number };
 }
 
 export type AvatarState = 'idle' | 'listening' | 'thinking' | 'speaking';
@@ -72,6 +74,7 @@ export class Hub {
       this.ready = false;
       // A reloaded page starts empty: put back whatever the agent has on show.
       for (const [side, panel] of this.panels) ws.send(JSON.stringify({ type: 'panel', side, ...panel }));
+      ws.send(JSON.stringify({ type: 'stage', op: 'tune', values: tuningOverrides() }));
       for (const object of this.objects.values()) ws.send(JSON.stringify({ type: 'stage', op: 'object', ...object }));
       if (this.backdrop) ws.send(JSON.stringify({ type: 'stage', op: 'backdrop', url: this.backdrop }));
 
@@ -203,6 +206,11 @@ export class Hub {
 
   objectNames(): string[] {
     return [...this.objects.keys()];
+  }
+
+  /** Passes a live animation adjustment to the page, started or not. */
+  tune(key: string, value: number | null): void {
+    this.send({ type: 'stage', op: 'tune', key, value });
   }
 
   /** One-off page action that leaves nothing to restore: an effect, or a sound starting or stopping. */

@@ -4,6 +4,7 @@
 // All rotations are expressed about world axes (x right, y up, z toward the
 // camera) and converted per bone, so they work whatever the rig's bone axes are.
 import * as THREE from 'three';
+import { T } from './tuning';
 
 interface Joint {
   bone: THREE.Object3D;
@@ -187,7 +188,7 @@ export class Body {
     const stressed = emphasis > 0.32;
     if (talking && stressed && !this.wasStressed && time >= this.holdUntil) {
       const pick = Math.random();
-      const size = 0.7 + Math.random() * 0.35;
+      const size = Math.min(1.4, (0.7 + Math.random() * 0.35) * T.gesture_size);
       this.targetL = pick < 0.4 || pick > 0.7 ? size : size * 0.15;
       this.targetR = pick >= 0.4 ? size * (0.8 + Math.random() * 0.2) : size * 0.15;
       if (pick > 0.7) {

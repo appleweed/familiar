@@ -13,13 +13,22 @@ export class Locomotion {
   private yaw = 0;
   private walking = false;
   private stillFor = 10;
+  /** Which way to face once arrived, in radians; 0 faces the viewer. */
+  private finalYaw = 0;
 
   constructor(private readonly root: THREE.Object3D) {
     this.destination.copy(root.position);
   }
 
-  walkTo(x: number, z: number): void {
+  walkTo(x: number, z: number, finalYaw = 0): void {
     this.destination.set(x, this.root.position.y, z);
+    this.finalYaw = finalYaw;
+  }
+
+  /** True once standing still at the destination, facing the way asked. */
+  get arrived(): boolean {
+    const off = Math.atan2(Math.sin(this.finalYaw - this.yaw), Math.cos(this.finalYaw - this.yaw));
+    return !this.walking && this.weight < 0.05 && Math.abs(off) < 0.05;
   }
 
   /** Where the character is heading; its own position when standing. */
@@ -29,7 +38,8 @@ export class Locomotion {
 
   /** True while walking or turning. */
   get moving(): boolean {
-    return this.walking || this.weight > 0.08 || Math.abs(this.yaw) > 0.12;
+    const off = Math.atan2(Math.sin(this.finalYaw - this.yaw), Math.cos(this.finalYaw - this.yaw));
+    return this.walking || this.weight > 0.08 || Math.abs(off) > 0.12;
   }
 
   /** Seconds since the character last moved. */
@@ -45,7 +55,7 @@ export class Locomotion {
     const distance = Math.hypot(dx, dz);
     this.walking = distance > ARRIVE;
 
-    let facing = 0;
+    let facing = this.finalYaw;
     if (this.walking) {
       facing = Math.atan2(dx, dz);
       // Ease off over the last stretch so the stop is not abrupt.

@@ -6,8 +6,9 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { Body } from './body';
-import { retargetClip, type TargetRest } from './retarget';
+import { retargetClip, shiftClip, type FittedClip, type TargetRest } from './retarget';
 import { detectRig, type RigProfile } from './rigs';
+import { T, type BoneOffset, type PoseState } from './tuning';
 
 export const ARKIT_SHAPES = [
   'eyeBlinkLeft', 'eyeLookDownLeft', 'eyeLookInLeft', 'eyeLookOutLeft', 'eyeLookUpLeft', 'eyeSquintLeft', 'eyeWideLeft',
@@ -95,13 +96,22 @@ export class Avatar {
   // Animation clips (walking and so on) play underneath the procedural motion.
   private readonly tpose: TargetRest = { local: new Map(), world: new Map() };
   private readonly mixer: THREE.AnimationMixer;
-  private readonly clips = new Map<string, { action: THREE.AnimationAction; speed: number }>();
+  private readonly clips = new Map<string, { action: THREE.AnimationAction; fitted: FittedClip }>();
   private activeClip: string | undefined;
+  /** 0..1: how far the arms are let go from the clip to gesture, eased. */
+  private armFreedom = 0;
+  private armFreedomTarget = 0;
   private clipWeight = 0;
   private clipDirty = false;
   /** Bones a clip moves: where they rest, what the clip wants this frame, and how much say the clip gets. */
   private driven: Array<{ bone: THREE.Object3D; rest: THREE.Quaternion; clip: THREE.Quaternion; procedural: boolean; share: number }> = [];
   private hips: THREE.Object3D | undefined;
+  private forearms: THREE.Object3D[] = [];
+  /** Radians the forearms are raised over the clip, to keep resting hands out of the knees. */
+  private forearmLift = 0;
+  private readonly liftAxis = new THREE.Vector3();
+  private readonly liftTurn = new THREE.Quaternion();
+  private readonly liftParent = new THREE.Quaternion();
   private readonly hipsRest = new THREE.Vector3();
   private readonly hipsClip = new THREE.Vector3();
   /** Standing height in metres. */
@@ -182,6 +192,9 @@ export class Avatar {
     });
     this.hips = findBone(root, /^(mixamorig:?)?hips$/i);
     if (this.hips) this.hipsRest.copy(this.hips.position);
+    this.forearms = [/^(mixamorig:?)?leftforearm$/i, /^(mixamorig:?)?rightforearm$/i]
+      .map((p) => findBone(root, p))
+      .filter((b): b is THREE.Object3D => Boolean(b));
 
     this.rig = detectRig((shape) => this.targets.has(shape));
 
@@ -205,25 +218,110 @@ export class Avatar {
    * Loads an animation clip (a GLB holding one action on a Mixamo-named skeleton) and fits it to this character.
    * Returns the ground speed the clip implies, in metres per second, for clips that walk.
    */
-  async loadClip(name: string, url: string, renderer: THREE.WebGLRenderer): Promise<number> {
+  async loadClip(name: string, url: string, renderer: THREE.WebGLRenderer, loop = true): Promise<FittedClip> {
     const gltf = await getLoader(renderer).loadAsync(url);
     if (!gltf.animations.length) throw new Error(`${url} has no animation in it.`);
-    const { clip, speed } = retargetClip(name, gltf.scene, gltf.animations[0], this.root, this.tpose);
-    const action = this.mixer.clipAction(clip);
-    this.clips.set(name, { action, speed });
-    return speed;
+    const fitted = retargetClip(name, gltf.scene, gltf.animations[0], this.root, this.tpose, loop);
+    this.clips.set(name, { action: this.mixer.clipAction(fitted.clip), fitted });
+    return fitted;
   }
 
-  /** Blends a loaded clip in over the standing pose. @param weight 0 none to 1 fully */
-  setClip(name: string, weight: number): void {
+  /** Slides a loaded clip across the floor so it meets another one; see shiftClip. Do this before the clip first plays. */
+  shiftClip(name: string, offset: THREE.Vector3): void {
+    const entry = this.clips.get(name);
+    if (entry && this.hips) shiftClip(entry.fitted, this.hips, this.tpose, offset);
+  }
+
+  hasClip(name: string): boolean {
+    return this.clips.has(name);
+  }
+
+  /**
+   * Shows a loaded clip over the standing pose. Switching from another clip cross-fades between the two.
+   * @param weight 0 none to 1 fully: how much the clips as a whole show over standing
+   * @param once   play through and hold the last frame, for a move like sitting down
+   * @param fade   seconds to cross-fade from the clip before
+   */
+  setClip(name: string, weight: number, once = false, fade = 0.3): void {
     const next = this.clips.get(name);
     if (!next) return;
-    if (this.activeClip !== name) {
-      if (this.activeClip) this.clips.get(this.activeClip)?.action.stop();
-      this.activeClip = name;
-    }
-    if (weight > 0 && !next.action.isRunning()) next.action.reset().play();
     this.clipWeight = Math.max(0, Math.min(1, weight));
+    if (this.activeClip === name) {
+      if (this.clipWeight > 0 && !next.action.isRunning() && !once) next.action.reset().play();
+      return;
+    }
+    const before = this.activeClip ? this.clips.get(this.activeClip)?.action : undefined;
+    next.action.stop();
+    next.action.reset();
+    next.action.setLoop(once ? THREE.LoopOnce : THREE.LoopRepeat, Infinity);
+    next.action.clampWhenFinished = once;
+    next.action.play();
+    if (before?.isRunning() && this.clipDirty) before.crossFadeTo(next.action, fade, false);
+    else before?.stop();
+    this.activeClip = name;
+  }
+
+  /** Seconds left in the clip showing now; 0 for one that has finished or loops for ever. */
+  clipRemaining(): number {
+    const entry = this.activeClip ? this.clips.get(this.activeClip) : undefined;
+    if (!entry || entry.action.loop !== THREE.LoopOnce) return 0;
+    return Math.max(0, entry.fitted.clip.duration - entry.action.time);
+  }
+
+  /** True when the hips are back about where they are when standing: a stand-up clip has done its work. */
+  get hipsNearStanding(): boolean {
+    return !this.hips || this.hips.position.distanceTo(this.hipsRest) < 0.08 * this.hipsRest.length();
+  }
+
+  /** Raises the forearms by this many radians on top of whatever else poses them. */
+  setForearmLift(radians: number): void {
+    this.forearmLift = radians;
+  }
+
+  private offsets: Iterable<BoneOffset> = [];
+  private offsetWeights: Record<PoseState, number> = { always: 1, standing: 1, walking: 0, seated: 0 };
+  private readonly byName = new Map<string, { bone: THREE.Object3D; rest: THREE.Quaternion; procedural: boolean }>();
+  private readonly offsetEuler = new THREE.Euler();
+  /** Bones corrected last frame, so a correction that is removed does not linger on a bone nothing else poses. */
+  private offsetTouched = new Set<{ bone: THREE.Object3D; rest: THREE.Quaternion; procedural: boolean }>();
+
+  /** Pose corrections to lay over the finished pose each frame, and how much each kind applies now. */
+  setBoneOffsets(offsets: Iterable<BoneOffset>, weights: Record<PoseState, number>): void {
+    this.offsets = offsets;
+    this.offsetWeights = weights;
+  }
+
+  private applyBoneOffsets(clipActive: boolean): void {
+    if (!clipActive) for (const d of this.offsetTouched) if (!d.procedural) d.bone.quaternion.copy(d.rest);
+    this.offsetTouched.clear();
+    for (const offset of this.offsets) {
+      const weight = this.offsetWeights[offset.when];
+      const key = offset.bone.replace(/^mixamorig:?/i, '').toLowerCase();
+      let d = this.byName.get(key);
+      if (!d) {
+        d = this.driven.find((x) => x.bone.name.replace(/^mixamorig:?/i, '').toLowerCase() === key);
+        if (!d) continue;
+        this.byName.set(key, d);
+      }
+      if (weight < 0.001) continue;
+      this.offsetTouched.add(d);
+      const rad = THREE.MathUtils.DEG2RAD * weight;
+      this.liftTurn.setFromEuler(this.offsetEuler.set(offset.x * rad, offset.y * rad, offset.z * rad, 'ZYX'));
+      // From the character's own axes to the world's, then into the bone's parent frame.
+      this.liftTurn.premultiply(this.root.quaternion).multiply(this.liftParent.copy(this.root.quaternion).invert());
+      d.bone.parent!.getWorldQuaternion(this.liftParent);
+      d.bone.quaternion.premultiply(this.liftParent.clone().invert().multiply(this.liftTurn).multiply(this.liftParent));
+    }
+  }
+
+  /** Lets the arms gesture over a clip, for talking while seated. */
+  setArmFreedom(free: boolean): void {
+    this.armFreedomTarget = free ? 1 : 0;
+  }
+
+  /** Where the head is now, for a camera that follows it. */
+  headPosition(out: THREE.Vector3): THREE.Vector3 {
+    return this.head ? this.head.getWorldPosition(out) : out.copy(this.root.position);
   }
 
   /** Where the camera should look, and how big a sphere it should fit. */
@@ -249,6 +347,13 @@ export class Avatar {
   update(time: number, dt: number): void {
     const w = this.clipWeight;
     if (w > 0) {
+      // The mixer only rewrites a bone when the clip's value has changed since last frame, and the
+      // blending below overwrites the bones. Put back what the clip last asked for first, or a frame
+      // where the clip holds still (every loop seam) would read our own blended pose as the clip's.
+      if (this.clipDirty) {
+        for (const d of this.driven) d.bone.quaternion.copy(d.clip);
+        this.hips?.position.copy(this.hipsClip);
+      }
       // The clip poses every bone; remember what it asked for before the procedural motion overwrites some.
       this.mixer.update(dt);
       for (const d of this.driven) d.clip.copy(d.bone.quaternion);
@@ -258,11 +363,22 @@ export class Avatar {
     this.updateSway(time);
     this.body.update(time, dt, this.headEnergy, this.headNod);
     if (w > 0) {
+      this.armFreedom += (this.armFreedomTarget - this.armFreedom) * (1 - Math.exp(-dt * 4));
+      const loosen = 1 - 0.6 * this.armFreedom;
       for (const d of this.driven) {
-        if (d.procedural) d.bone.quaternion.slerp(d.clip, w * d.share);
+        if (d.procedural) d.bone.quaternion.slerp(d.clip, w * d.share * (d.bone === this.head ? 1 : loosen));
         else d.bone.quaternion.copy(d.rest).slerp(d.clip, w);
       }
       this.hips?.position.copy(this.hipsRest).lerp(this.hipsClip, w);
+      if (this.forearmLift > 0.001) {
+        // A turn about the character's own side-to-side axis, bending the elbow further.
+        this.liftAxis.set(1, 0, 0).applyQuaternion(this.root.quaternion);
+        this.liftTurn.setFromAxisAngle(this.liftAxis, -this.forearmLift * (1 - this.armFreedom));
+        for (const bone of this.forearms) {
+          bone.parent!.getWorldQuaternion(this.liftParent);
+          bone.quaternion.premultiply(this.liftParent.clone().invert().multiply(this.liftTurn).multiply(this.liftParent));
+        }
+      }
       this.clipDirty = true;
     } else if (this.clipDirty) {
       // Back to standing: put the bones only a clip moves where they rest.
@@ -270,6 +386,7 @@ export class Avatar {
       this.hips?.position.copy(this.hipsRest);
       this.clipDirty = false;
     }
+    this.applyBoneOffsets(w > 0);
     this.applyLayers(dt);
   }
 
@@ -312,7 +429,7 @@ export class Avatar {
 
   private updateSway(time: number): void {
     // Sums of slow sines at unrelated rates: reads as idle drift, never loops visibly.
-    const a = 0.035 * (1 + this.headEnergy * 2);
+    const a = 0.035 * T.head_sway * (1 + this.headEnergy * 2);
     // Faster wobble that only appears while talking.
     const talk = 0.028 * this.headEnergy;
     this.swayEuler.set(
