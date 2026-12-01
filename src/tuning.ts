@@ -24,6 +24,8 @@ export const TUNING_DEFAULTS = {
   camera_pull_back_rate: 3.2,
   /** How briskly the camera moves in to the close-up. */
   camera_push_in_rate: 2.1,
+  /** How long to wait for more when a phrase stops mid-sentence, before taking it as finished. 0 turns the wait off. */
+  unfinished_phrase_wait_seconds: 1.3,
   /** How far past full size an object swells as it pops in (0.18 is 18%). */
   pop_overshoot: 0.18,
   /** How long an object's pop-in takes. */

@@ -4,6 +4,7 @@
 // pause, and a speaker label on every word, so one voice can be followed
 // while others in the room are left out.
 import type { EarsHandlers, Listener } from './ears';
+import { T } from './tuning';
 
 const SAMPLE_RATE = 16000;
 /** Audio is sent in pieces of this many samples (100 ms). */
@@ -37,6 +38,9 @@ registerProcessor('claudetalk-tap', class extends AudioWorkletProcessor {
   }
 });`;
 
+/** A phrase that reads as finished: it ends a sentence. Anything else may be a pause for thought. */
+const COMPLETE = /[.!?…]["')]]*$/;
+
 /** Errors where trying again will not help. */
 const FATAL = new Set(['auth_error', 'quota_exceeded', 'unaccepted_terms', 'invalid_request']);
 
@@ -58,7 +62,36 @@ export class ScribeEars implements Listener {
   /** Finished phrases waiting for their speaker labels, by segment. */
   private readonly held = new Map<number, { text: string; timer: number }>();
 
+  /** A phrase that stopped mid-sentence, kept back in case the person goes on. */
+  private heldPhrase = '';
+  private holdTimer: number | undefined;
+
   constructor(private readonly handlers: EarsHandlers) {}
+
+  /**
+   * Passes on a finished phrase, unless it stops mid-sentence ("it would be good to have").
+   * The recogniser ends a phrase after a short silence, which is right for a complete
+   * sentence but cuts people off when they pause to think. An unfinished one waits a
+   * little longer and is joined to whatever comes next.
+   */
+  private finish(text: string): void {
+    clearTimeout(this.holdTimer);
+    const phrase = `${this.heldPhrase} ${text}`.trim();
+    if (COMPLETE.test(phrase) || T.unfinished_phrase_wait_seconds <= 0) {
+      this.heldPhrase = '';
+      this.handlers.onFinal(phrase);
+      return;
+    }
+    this.heldPhrase = phrase;
+    this.holdTimer = window.setTimeout(() => this.releaseHeld(), T.unfinished_phrase_wait_seconds * 1000);
+  }
+
+  private releaseHeld(): void {
+    clearTimeout(this.holdTimer);
+    const phrase = this.heldPhrase;
+    this.heldPhrase = '';
+    if (phrase) this.handlers.onFinal(phrase);
+  }
 
   static get supported(): boolean {
     return Boolean(navigator.mediaDevices?.getUserMedia) && 'AudioWorkletNode' in window;
@@ -206,19 +239,20 @@ export class ScribeEars implements Listener {
         const labelled = msg.words.filter((w) => w.speaker_id);
         if (labelled.length && labelled.every((w) => w.speaker_id !== this.focus)) return;
       }
-      this.handlers.onPartial(text);
+      if (this.heldPhrase) clearTimeout(this.holdTimer);
+      this.handlers.onPartial(this.heldPhrase ? `${this.heldPhrase} ${text}` : text);
     } else if (type === 'committed_transcript' || type === 'committed_transcript_with_timestamps') {
       const text = (msg.text ?? '').trim();
       if (!text || this.muted) return;
       const segment = msg.segment_index;
       if (!this.focusOn || segment === undefined) {
-        this.handlers.onFinal(text);
+        this.finish(text);
         return;
       }
       // Hold the phrase until its speaker labels arrive, but not for long.
       const timer = window.setTimeout(() => {
         this.held.delete(segment);
-        this.handlers.onFinal(text);
+        this.finish(text);
       }, LABEL_WAIT_MS);
       this.held.set(segment, { text, timer });
     } else if (type === 'diarized_transcript') {
@@ -246,7 +280,7 @@ export class ScribeEars implements Listener {
     const labels = words.map((w) => w.speaker_id).filter((id): id is string => Boolean(id));
     if (!labels.length) {
       // Nobody identified: better to hear it than to lose it.
-      this.handlers.onFinal(text);
+      this.finish(text);
       return;
     }
     if (!this.focus) {
@@ -267,13 +301,13 @@ export class ScribeEars implements Listener {
     mine = mine.trim();
     others = others.trim();
     if (others) this.handlers.onIgnored?.(others);
-    if (mine) this.handlers.onFinal(mine);
+    if (mine) this.finish(mine);
   }
 
   private flushHeld(): void {
     for (const { text, timer } of this.held.values()) {
       clearTimeout(timer);
-      this.handlers.onFinal(text);
+      this.finish(text);
     }
     this.held.clear();
   }
