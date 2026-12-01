@@ -1,6 +1,6 @@
 // Microphone listening through the browser's built-in speech recognition
-// (Chrome and Edge). A stand-in for the prototype: when audio comes from a
-// meeting instead of the local microphone, this file is what gets replaced.
+// (Chrome and Edge). The fallback: ears-scribe.ts is the default and can tell
+// speakers apart. Open the page with ?ears=browser to use this one.
 
 interface RecognitionResult {
   isFinal: boolean;
@@ -32,12 +32,23 @@ export interface EarsHandlers {
   onError(message: string): void;
   /** on: hearing the person. paused: ignoring sound while the avatar talks. muted: the person pressed Mute. off: not running. */
   onMic(status: MicStatus): void;
+  /** Speech from someone other than the person being listened to was left out. */
+  onIgnored?(text: string): void;
+}
+
+/** What the page needs from a recogniser; both implementations provide it. */
+export interface Listener {
+  start(): void;
+  setEchoMuted(muted: boolean): void;
+  setUserMuted(muted: boolean): void;
+  /** Listen to one voice only: the first one heard after this is turned on. */
+  setFocus(on: boolean): void;
 }
 
 /** A phrase that began while muted is dropped; give up waiting for it to end after this long. */
 const TAINT_LIMIT_MS = 2500;
 
-export class Ears {
+export class Ears implements Listener {
   private rec: Recognition | undefined;
   private running = false;
   private wanted = false;
@@ -54,6 +65,9 @@ export class Ears {
   static get supported(): boolean {
     return 'SpeechRecognition' in window || 'webkitSpeechRecognition' in window;
   }
+
+  /** The browser's recognition has no idea who is talking. */
+  setFocus(): void {}
 
   /** Must be called from a click: the browser asks for microphone permission. */
   start(): void {

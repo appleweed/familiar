@@ -6,6 +6,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { Body } from './body';
+import { retargetClip, type TargetRest } from './retarget';
 import { detectRig, type RigProfile } from './rigs';
 
 export const ARKIT_SHAPES = [
@@ -63,7 +64,7 @@ interface Target {
 
 let sharedLoader: GLTFLoader | undefined;
 
-function getLoader(renderer: THREE.WebGLRenderer): GLTFLoader {
+export function getLoader(renderer: THREE.WebGLRenderer): GLTFLoader {
   if (!sharedLoader) {
     const ktx2 = new KTX2Loader().setTranscoderPath('/decoders/basis/').detectSupport(renderer);
     const draco = new DRACOLoader().setDecoderPath('/decoders/draco/');
@@ -90,6 +91,21 @@ export class Avatar {
   private readonly headRest = new THREE.Quaternion();
   private readonly swayTarget: THREE.Object3D;
   private readonly swayRest = new THREE.Quaternion();
+
+  // Animation clips (walking and so on) play underneath the procedural motion.
+  private readonly tpose: TargetRest = { local: new Map(), world: new Map() };
+  private readonly mixer: THREE.AnimationMixer;
+  private readonly clips = new Map<string, { action: THREE.AnimationAction; speed: number }>();
+  private activeClip: string | undefined;
+  private clipWeight = 0;
+  private clipDirty = false;
+  /** Bones a clip moves: where they rest, what the clip wants this frame, and how much say the clip gets. */
+  private driven: Array<{ bone: THREE.Object3D; rest: THREE.Quaternion; clip: THREE.Quaternion; procedural: boolean; share: number }> = [];
+  private hips: THREE.Object3D | undefined;
+  private readonly hipsRest = new THREE.Vector3();
+  private readonly hipsClip = new THREE.Vector3();
+  /** Standing height in metres. */
+  readonly height: number;
 
   private nextBlink = 1.5;
   private blinkStart = -1;
@@ -139,8 +155,33 @@ export class Avatar {
     this.swayTarget = this.head ?? root;
     this.swayRest.copy(this.swayTarget.quaternion);
 
+    // The T-pose as modelled, recorded before the arms come down: clips are fitted against it.
+    root.updateWorldMatrix(true, true);
+    root.traverse((node) => {
+      this.tpose.local.set(node, node.quaternion.clone());
+      this.tpose.world.set(node, node.getWorldQuaternion(new THREE.Quaternion()));
+    });
+    this.height = new THREE.Box3().setFromObject(root).getSize(new THREE.Vector3()).y;
+    this.mixer = new THREE.AnimationMixer(root);
+
     // Also brings the arms down from the T-pose.
     this.body = new Body(root);
+
+    const procedural = new Set<THREE.Object3D>(this.body.bones);
+    if (this.head) procedural.add(this.head);
+    root.traverse((node) => {
+      if (!(node as THREE.Bone).isBone) return;
+      this.driven.push({
+        bone: node,
+        rest: node.quaternion.clone(),
+        clip: node.quaternion.clone(),
+        procedural: procedural.has(node),
+        // The head keeps most of its own attention and expression while the body walks.
+        share: node === this.head ? 0.25 : 0.92,
+      });
+    });
+    this.hips = findBone(root, /^(mixamorig:?)?hips$/i);
+    if (this.hips) this.hipsRest.copy(this.hips.position);
 
     this.rig = detectRig((shape) => this.targets.has(shape));
 
@@ -158,6 +199,31 @@ export class Avatar {
   /** Replaces one named layer of shape weights. Layers are summed each frame. */
   setLayer(layer: string, weights: Map<string, number>): void {
     this.layers.set(layer, weights);
+  }
+
+  /**
+   * Loads an animation clip (a GLB holding one action on a Mixamo-named skeleton) and fits it to this character.
+   * Returns the ground speed the clip implies, in metres per second, for clips that walk.
+   */
+  async loadClip(name: string, url: string, renderer: THREE.WebGLRenderer): Promise<number> {
+    const gltf = await getLoader(renderer).loadAsync(url);
+    if (!gltf.animations.length) throw new Error(`${url} has no animation in it.`);
+    const { clip, speed } = retargetClip(name, gltf.scene, gltf.animations[0], this.root, this.tpose);
+    const action = this.mixer.clipAction(clip);
+    this.clips.set(name, { action, speed });
+    return speed;
+  }
+
+  /** Blends a loaded clip in over the standing pose. @param weight 0 none to 1 fully */
+  setClip(name: string, weight: number): void {
+    const next = this.clips.get(name);
+    if (!next) return;
+    if (this.activeClip !== name) {
+      if (this.activeClip) this.clips.get(this.activeClip)?.action.stop();
+      this.activeClip = name;
+    }
+    if (weight > 0 && !next.action.isRunning()) next.action.reset().play();
+    this.clipWeight = Math.max(0, Math.min(1, weight));
   }
 
   /** Where the camera should look, and how big a sphere it should fit. */
@@ -181,9 +247,29 @@ export class Avatar {
 
   /** @param time seconds since start, @param dt seconds since last frame */
   update(time: number, dt: number): void {
+    const w = this.clipWeight;
+    if (w > 0) {
+      // The clip poses every bone; remember what it asked for before the procedural motion overwrites some.
+      this.mixer.update(dt);
+      for (const d of this.driven) d.clip.copy(d.bone.quaternion);
+      if (this.hips) this.hipsClip.copy(this.hips.position);
+    }
     this.updateBlink(time);
     this.updateSway(time);
     this.body.update(time, dt, this.headEnergy, this.headNod);
+    if (w > 0) {
+      for (const d of this.driven) {
+        if (d.procedural) d.bone.quaternion.slerp(d.clip, w * d.share);
+        else d.bone.quaternion.copy(d.rest).slerp(d.clip, w);
+      }
+      this.hips?.position.copy(this.hipsRest).lerp(this.hipsClip, w);
+      this.clipDirty = true;
+    } else if (this.clipDirty) {
+      // Back to standing: put the bones only a clip moves where they rest.
+      for (const d of this.driven) if (!d.procedural) d.bone.quaternion.copy(d.rest);
+      this.hips?.position.copy(this.hipsRest);
+      this.clipDirty = false;
+    }
     this.applyLayers(dt);
   }
 

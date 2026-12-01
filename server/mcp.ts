@@ -5,10 +5,16 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
+import { AssetError, generateSound, registerAsset } from './assets.js';
 import { AvatarUnavailable, type Hub } from './hub.js';
 
 // Mirrors EXPRESSIONS in src/face.ts, which holds the matching face presets.
 const EXPRESSIONS = ['neutral', 'happy', 'surprised', 'concerned', 'curious', 'thinking'] as const;
+
+// Mirror PLACES and EFFECTS in src/stage.ts.
+const PLACES = ['left', 'right', 'front', 'behind-left', 'behind-right'] as const;
+const EFFECTS = ['sparkles', 'confetti', 'smoke', 'fire', 'burst'] as const;
+const SIZES = { small: 0.22, medium: 0.36, large: 0.55 } as const;
 
 // Kept under a minute so one call stays inside typical MCP tool time limits.
 const DEFAULT_WAIT_SECONDS = 45;
@@ -20,14 +26,19 @@ const text = (value: string, isError = false) => ({
 });
 
 const failure = (err: unknown) => {
-  if (err instanceof AvatarUnavailable) return text(err.message, true);
+  if (err instanceof AvatarUnavailable || err instanceof AssetError) return text(err.message, true);
   return text(`Avatar error: ${err instanceof Error ? err.message : String(err)}`, true);
 };
 
 /** Tells the agent when the person closed a panel themselves, so it does not refer to something gone. */
 const withPanelNote = (hub: Hub, message: string) => {
   const gone = hub.takeDismissed();
-  return gone.length ? `${message}\n(The person closed the ${gone.join(' and ')} panel.)` : message;
+  const problems = hub.takeProblems();
+  return (
+    message +
+    (gone.length ? `\n(The person closed the ${gone.join(' and ')} panel.)` : '') +
+    (problems.length ? `\n(The page reported: ${problems.join(' ')})` : '')
+  );
 };
 
 const silence = (hub: Hub, seconds: number) =>
@@ -136,6 +147,178 @@ function buildServer(hub: Hub): McpServer {
       try {
         const closed = hub.hidePanel(side ?? 'all');
         return text(closed.length ? `Closed: ${closed.join(', ')}.` : 'No panel was open there.');
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'show_object',
+    {
+      title: 'Show a 3D object in the scene',
+      description:
+        'Brings a 3D model into the scene beside the character, who turns to look at it. The model is a .glb file on ' +
+        'this machine that you made or fetched with your other tools: export one from Blender, or use a 3D generator ' +
+        'or an asset library. This tool only displays it; it does not create anything. The object pops in, is scaled ' +
+        'to fit its spot whatever its real size, floats gently, and plays any animation in the file. Calling it again ' +
+        'with the same name replaces that object. Remove it with remove_object when it is no longer being discussed.',
+      inputSchema: {
+        name: z.string().min(1).max(40).describe('A short name for this object, used to replace or remove it and to aim effects at it.'),
+        file: z.string().min(1).describe('Full path to a .glb file on this machine.'),
+        place: z
+          .enum(PLACES)
+          .optional()
+          .describe("Where it appears, from the viewer's point of view (default right). front is low, in front of the character; the behind places are further back and partly hidden by panels."),
+        size: z.enum(['small', 'medium', 'large']).optional().describe('How big it looks on screen (default medium).'),
+        spin: z.boolean().optional().describe('Turn slowly so every side is seen (default false: it sways a little).'),
+      },
+    },
+    async ({ name, file, place, size, spin }) => {
+      try {
+        const url = registerAsset(file, 'model');
+        hub.showObject({ name, url, place: place ?? 'right', size: SIZES[size ?? 'medium'], spin: spin ?? false });
+        return text(`Showing "${name}" at ${place ?? 'right'}. If it fails to load, the next speak or listen result will say so.`);
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'remove_object',
+    {
+      title: 'Remove a 3D object from the scene',
+      description: 'Removes an object shown with show_object, or all of them.',
+      inputSchema: { name: z.string().optional().describe('The object to remove (default all).') },
+    },
+    async ({ name }) => {
+      try {
+        const gone = hub.removeObject(name ?? 'all');
+        const left = hub.objectNames();
+        return text(gone.length ? `Removed: ${gone.join(', ')}.` : `No such object. In the scene: ${left.join(', ') || 'nothing'}.`);
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'walk_to',
+    {
+      title: 'Walk the character somewhere',
+      description:
+        'The character walks across the scene and turns back to face the person. The camera pulls back to a ' +
+        'full-body view while it walks and closes in again once it stops. Use it to go over to an object you have ' +
+        'shown, to make room, or for a change of scene; return to center when done. It returns at once: the walk ' +
+        'takes a few seconds, and speaking during it is fine.',
+      inputSchema: {
+        to: z
+          .string()
+          .min(1)
+          .max(40)
+          .describe('Where to go: center, left, right, back, or the name of an object you showed (it stops beside it).'),
+      },
+    },
+    async ({ to }) => {
+      try {
+        hub.stage({ op: 'walk', place: to });
+        return text(`Walking to ${to}.`);
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'play_effect',
+    {
+      title: 'Play a visual effect',
+      description:
+        'Plays a short particle effect in the scene for emphasis: sparkles to present something, confetti to ' +
+        'celebrate, a burst for a reveal, smoke or fire for drama. Use it sparingly, when it adds to the moment.',
+      inputSchema: {
+        effect: z.enum(EFFECTS).describe('Which effect.'),
+        at: z
+          .string()
+          .max(40)
+          .optional()
+          .describe('Where: the name of an object you showed, a place (left, right, front, behind-left, behind-right), "above", or "character" (default).'),
+        seconds: z.number().min(0.2).max(20).optional().describe('How long it keeps going (default 2). A burst is instant.'),
+      },
+    },
+    async ({ effect, at, seconds }) => {
+      try {
+        hub.stage({ op: 'effect', effect, at: at ?? 'character', seconds: seconds ?? 2 });
+        return text(`Playing ${effect}.`);
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'play_sound',
+    {
+      title: 'Play a sound effect or ambience',
+      description:
+        'Plays a sound on the page: a sound effect to go with something shown, or looping ambience for a scene. Give ' +
+        'either a sound file you already have, or a description to generate one with ElevenLabs (this spends voice ' +
+        'credits the first time; the same description is reused afterwards). Keep it quieter than speech.',
+      inputSchema: {
+        name: z.string().min(1).max(40).optional().describe('A name for this sound, to stop it later (default "sound").'),
+        file: z.string().optional().describe('Full path to an .mp3, .wav, .ogg or .m4a file on this machine.'),
+        describe: z.string().max(400).optional().describe('What to generate instead of using a file, for example "a heavy wooden door creaking open".'),
+        seconds: z.number().min(0.5).max(22).optional().describe('Length of a generated sound (default: chosen automatically).'),
+        volume: z.number().min(0).max(1).optional().describe('0 to 1 (default 0.6).'),
+        loop: z.boolean().optional().describe('Repeat until stopped, for ambience (default false).'),
+      },
+    },
+    async ({ name, file, describe, seconds, volume, loop }) => {
+      try {
+        if (!file && !describe) return text('Give either file or describe.', true);
+        const path = file ?? (await generateSound(describe!, seconds));
+        const url = registerAsset(path, 'sound');
+        hub.stage({ op: 'sound', name: name ?? 'sound', url, volume: volume ?? 0.6, loop: loop ?? false });
+        return text(`Playing "${name ?? 'sound'}"${loop ? ' on a loop; stop it with stop_sound' : ''}.${file ? '' : ` Saved at ${path}.`}`);
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'stop_sound',
+    {
+      title: 'Stop a sound',
+      description: 'Stops a sound started with play_sound, or all of them.',
+      inputSchema: { name: z.string().optional().describe('The sound to stop (default all).') },
+    },
+    async ({ name }) => {
+      try {
+        hub.stage({ op: 'sound-stop', name: name ?? 'all' });
+        return text('Stopped.');
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'set_backdrop',
+    {
+      title: 'Set the picture behind the character',
+      description:
+        'Fades in an image behind the character to set a scene, or clears it. The image is a file on this machine ' +
+        'that you made with your other tools, such as a Blender render or a generated picture. Wide images work best.',
+      inputSchema: {
+        file: z.string().optional().describe('Full path to a .png, .jpg or .webp file. Leave out to go back to the plain backdrop.'),
+      },
+    },
+    async ({ file }) => {
+      try {
+        hub.setBackdrop(file ? registerAsset(file, 'image') : null);
+        return text(file ? 'Backdrop set.' : 'Backdrop cleared.');
       } catch (err) {
         return failure(err);
       }

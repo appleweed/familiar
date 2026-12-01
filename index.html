@@ -8,6 +8,17 @@
       :root { color-scheme: dark; font: 14px/1.45 system-ui, sans-serif; }
       html, body { margin: 0; height: 100%; background: radial-gradient(ellipse at 50% 38%, #3d4a66 0%, #232a3b 55%, #12151d 100%); color: #e6e9ef; overflow: hidden; }
       #stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+      /* A scene picture the agent can put behind the character. */
+      #backdrop {
+        position: fixed; inset: 0; background: center / cover no-repeat; opacity: 0;
+        transition: opacity 0.9s ease;
+      }
+      #backdrop.on { opacity: 1; }
+      #backdrop::after {
+        content: ""; position: absolute; inset: 0;
+        background: radial-gradient(ellipse at 50% 40%, rgb(10 12 18 / 5%) 0%, rgb(10 12 18 / 55%) 100%);
+      }
+      @media (prefers-reduced-motion: reduce) { #backdrop { transition: none; } }
       #panel {
         position: fixed; top: 12px; left: 12px; max-width: 300px; max-height: 70vh; overflow: auto;
         padding: 10px 12px; border-radius: 8px; background: rgb(12 15 22 / 78%);
@@ -133,6 +144,7 @@
     </style>
   </head>
   <body>
+    <div id="backdrop" aria-hidden="true"></div>
     <canvas id="stage"></canvas>
     <details id="panel"><summary>Model</summary><div id="report">Loading…</div></details>
     <div id="popups"></div>
@@ -143,6 +155,9 @@
       <button id="mute" type="button" aria-pressed="false" hidden>Mute (M)</button>
       <label title="With headphones the microphone cannot hear the avatar, so you can interrupt it mid-sentence.">
         <input id="headphones" type="checkbox" /> I'm wearing headphones
+      </label>
+      <label title="Listens to the first voice heard after this is ticked and leaves out everyone else. Untick and tick again to pick a new voice.">
+        <input id="focus" type="checkbox" checked /> Only listen to me
       </label>
     </div>
     <div id="bar">

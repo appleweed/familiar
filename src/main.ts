@@ -1,10 +1,13 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { ARKIT_SHAPES, Avatar } from './avatar';
-import { Ears } from './ears';
+import { ARKIT_SHAPES, Avatar, getLoader } from './avatar';
+import { Ears, type EarsHandlers, type Listener } from './ears';
+import { Locomotion } from './locomotion';
+import { ScribeEars } from './ears-scribe';
 import { Panels, type Side } from './panels';
 import { EXPRESSIONS, Face, type Expression } from './face';
 import { Speaker } from './speech';
+import { EFFECTS, PLACES, Stage, type Effect, type Place } from './stage';
 
 type AvatarState = 'idle' | 'listening' | 'thinking' | 'speaking';
 
@@ -46,13 +49,19 @@ function light(color: number, intensity: number, x: number, y: number, z: number
 const key = light(0xfff0dc, 2.6, 1.6, 2.9, 2.6);
 key.castShadow = true;
 key.shadow.mapSize.set(2048, 2048);
-key.shadow.camera.left = key.shadow.camera.bottom = -1.2;
-key.shadow.camera.right = key.shadow.camera.top = 1.2;
+key.shadow.camera.left = key.shadow.camera.bottom = -1.6;
+key.shadow.camera.right = key.shadow.camera.top = 1.6;
 key.shadow.camera.near = 0.5;
 key.shadow.camera.far = 8;
 key.shadow.bias = -0.0004;
 key.shadow.normalBias = 0.02;
 key.shadow.radius = 4;
+// A floor that shows only the shadows cast on it, so feet look planted in a wide shot.
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.ShadowMaterial({ opacity: 0.32 }));
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+const KEY_OFFSET = key.position.clone();
 // Fill: cool and dim from the other side, so shadows keep some colour.
 light(0xa9c4ff, 0.55, -2.2, 1.4, 2.2);
 // Rims: bright edges from behind that lift the figure off the backdrop.
@@ -64,25 +73,118 @@ const camera = new THREE.PerspectiveCamera(28, 1, 0.01, 1000);
 const speaker = new Speaker();
 const face = new Face();
 let avatar: Avatar | undefined;
+let walker: Locomotion | undefined;
+/** Metres per second at full stride, read off the walk clip. */
+let walkSpeed = 1;
+
+// Camera: a close-up for talking, pulling back to a full-body shot that keeps
+// both the character and the destination in view while walking.
+/** The close-up as an offset from the character's feet, and its size. */
+const closeOffset = new THREE.Vector3(0, 1.3, 0);
+let closeRadius = 0.45;
+const view = { center: new THREE.Vector3(0, 1.3, 0), radius: 0.45 };
+const wanted = { center: new THREE.Vector3(), radius: 0 };
+/** How long after stopping before the camera moves back in, in seconds. */
+const SETTLE = 0.35;
+
+function distanceFor(radius: number): number {
+  const vFov = THREE.MathUtils.degToRad(camera.fov);
+  // Fit the sphere in whichever of height or width is tighter.
+  const fit = Math.min(vFov, 2 * Math.atan(Math.tan(vFov / 2) * camera.aspect));
+  return (radius / Math.sin(fit / 2)) * 1.05;
+}
+
+function updateCamera(dt: number, snap = false): void {
+  if (!avatar) return;
+  const pos = avatar.root.position;
+  const wide = walker !== undefined && (walker.moving || walker.settledFor < SETTLE);
+  if (wide && walker) {
+    const h = avatar.height;
+    const span = Math.hypot(walker.target.x - pos.x, walker.target.z - pos.z);
+    wanted.center.set((pos.x + walker.target.x) / 2, h * 0.52, (pos.z + walker.target.z) / 2);
+    wanted.radius = Math.max(h * 0.62, span / 2 + h * 0.45);
+  } else {
+    wanted.center.copy(pos).add(closeOffset);
+    wanted.radius = closeRadius;
+  }
+  // Pull back briskly so the first step is seen; move in more gently.
+  const k = snap ? 1 : 1 - Math.exp(-dt * (wanted.radius > view.radius ? 3.2 : 2.1));
+  view.center.lerp(wanted.center, k);
+  view.radius += (wanted.radius - view.radius) * k;
+  const dist = distanceFor(view.radius);
+  camera.position.set(view.center.x, view.center.y, view.center.z + dist);
+  camera.near = dist / 100;
+  camera.far = dist * 100;
+  camera.lookAt(view.center);
+  camera.updateProjectionMatrix();
+}
+
+/** Tells the stage where the home close-up is, so places beside the character can be laid out in it. */
+function setHome(): void {
+  const center = closeOffset.clone();
+  stage.setHome(center, center.clone().add(new THREE.Vector3(0, 0, distanceFor(closeRadius))), camera.aspect);
+}
+
+const WALK_PLACES: Record<string, [number, number]> = { center: [0, 0], left: [-1.4, 0], right: [1.4, 0], back: [0, -1.8] };
+
+function walkTo(place: string): void {
+  if (!walker || !avatar) return;
+  const spot = WALK_PLACES[place];
+  if (spot) {
+    walker.walkTo(spot[0], spot[1]);
+    return;
+  }
+  const object = stage.objectPosition(place);
+  if (!object) {
+    sendLink({ type: 'stage-problem', message: `There is no place or object called "${place}" to walk to.` });
+    return;
+  }
+  // Stop beside the object, on whichever side is nearer.
+  const side = avatar.root.position.x <= object.x ? -1 : 1;
+  walker.walkTo(object.x + side * 0.55, Math.min(0, object.z));
+}
+
+// Objects, effects, sounds and backdrop the agent brings in.
+const stage = new Stage(scene, camera, () => getLoader(renderer), $('#backdrop'), {
+  onObject: (place) => {
+    if (place !== 'front') face.lookToward(place.endsWith('left') ? 'left' : 'right');
+  },
+  onProblem: (message) => {
+    setStatus(message, true);
+    sendLink({ type: 'stage-problem', message });
+  },
+});
+
+function handleStage(msg: Record<string, unknown>): void {
+  const str = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback);
+  const num = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
+  const url = str(msg.url);
+  // Only files this app's own server hands out.
+  const ours = url.startsWith('/asset/');
+  if (msg.op === 'object' && ours && str(msg.name)) {
+    const place = PLACES.find((p) => p === msg.place) ?? 'right';
+    void stage.showObject({ name: str(msg.name), url, place: place as Place, size: num(msg.size, 0.36), spin: msg.spin === true });
+  } else if (msg.op === 'walk') {
+    walkTo(str(msg.place, 'center'));
+  } else if (msg.op === 'remove') {
+    stage.removeObject(str(msg.name, 'all'));
+  } else if (msg.op === 'effect') {
+    const effect = EFFECTS.find((e) => e === msg.effect);
+    if (effect) stage.playEffect(effect as Effect, str(msg.at, 'character'), num(msg.seconds, 2));
+  } else if (msg.op === 'sound' && ours) {
+    stage.playSound(str(msg.name, 'sound'), url, num(msg.volume, 0.6), msg.loop === true);
+  } else if (msg.op === 'sound-stop') {
+    stage.stopSound(str(msg.name, 'all'));
+  } else if (msg.op === 'backdrop') {
+    stage.setBackdrop(ours ? url : null);
+  }
+}
 
 function setStatus(text: string, isError = false): void {
   statusEl.textContent = text;
   statusEl.classList.toggle('error', isError);
 }
 
-function frameCamera(): void {
-  if (!avatar) return;
-  const { center, radius } = avatar.framing();
-  const vFov = THREE.MathUtils.degToRad(camera.fov);
-  // Fit the sphere in whichever of height or width is tighter.
-  const fit = Math.min(vFov, 2 * Math.atan(Math.tan(vFov / 2) * camera.aspect));
-  const dist = (radius / Math.sin(fit / 2)) * 1.05;
-  camera.position.set(center.x, center.y, center.z + dist);
-  camera.near = dist / 100;
-  camera.far = dist * 100;
-  camera.lookAt(center);
-  camera.updateProjectionMatrix();
-}
 
 function resize(): void {
   const w = canvas.clientWidth;
@@ -90,7 +192,8 @@ function resize(): void {
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
-  frameCamera();
+  setHome();
+  updateCamera(0, true);
 }
 window.addEventListener('resize', resize);
 
@@ -132,7 +235,20 @@ async function loadAvatar(source: string | File): Promise<void> {
     scene.add(avatar.root);
     speaker.setRig(avatar.rig);
     face.setOverrides(avatar.rig?.expressions);
-    frameCamera();
+    const framing = avatar.framing();
+    closeOffset.copy(framing.center);
+    closeRadius = framing.radius;
+    walker = new Locomotion(avatar.root);
+    setHome();
+    updateCamera(0, true);
+    // Walking needs a skeleton and a clip; a bust or an unknown rig simply stays put.
+    const walk = /(^|[^e])male/i.test(name) ? 'walk_male.glb' : 'walk_female.glb';
+    avatar
+      .loadClip('walk', `/animations/${walk}`, renderer)
+      .then((speed) => {
+        if (speed > 0.2) walkSpeed = speed;
+      })
+      .catch((err) => console.warn('[walk]', err));
     showReport(name);
     setStatus('Press Start, then run /talk in a Claude Code session.');
   } catch (err) {
@@ -187,7 +303,7 @@ function sendLink(payload: object): void {
 /** When the latest interim transcript arrived; 0 between phrases. For latency timing. */
 let lastPartialAt = 0;
 
-const ears = new Ears({
+const earsHandlers: EarsHandlers = {
   onPartial(text) {
     // With headphones the microphone cannot hear the avatar, so any speech
     // picked up while it talks is the person cutting in.
@@ -214,7 +330,18 @@ const ears = new Ears({
     }[status];
     micEl.dataset.mic = status;
   },
-});
+  onIgnored(text) {
+    setStatus(`Ignored another voice: "${text.length > 60 ? `${text.slice(0, 60)}…` : text}"`);
+  },
+};
+
+// ?ears=browser falls back to the browser's own recognition (no speaker separation).
+const browserEars = new URLSearchParams(location.search).get('ears') === 'browser';
+const ears: Listener = browserEars ? new Ears(earsHandlers) : new ScribeEars(earsHandlers);
+const focusBox = $<HTMLInputElement>('#focus');
+if (browserEars) focusBox.closest('label')!.hidden = true;
+ears.setFocus(focusBox.checked && !browserEars);
+focusBox.addEventListener('change', () => ears.setFocus(focusBox.checked));
 
 /** A face for lines the agent sent without one, read off the words themselves. */
 function guessExpression(text: string): Expression {
@@ -289,6 +416,8 @@ function connectLink(): void {
       panels.show(msg.side, msg.title || undefined, msg.content);
     } else if (msg.type === 'panel-close') {
       panels.hide(msg.side === 'left' || msg.side === 'right' ? msg.side : 'all');
+    } else if (msg.type === 'stage') {
+      handleStage(msg as Record<string, unknown>);
     } else if (msg.type === 'stop') {
       speaker.stop();
     } else if (msg.type === 'state' && msg.state && state !== 'speaking') {
@@ -324,8 +453,8 @@ window.addEventListener('keydown', (e) => {
 });
 
 startBtn.addEventListener('click', () => {
-  if (!Ears.supported) {
-    setStatus('This browser has no speech recognition. Use Chrome or Edge.', true);
+  if (browserEars ? !Ears.supported : !ScribeEars.supported) {
+    setStatus(browserEars ? 'This browser has no speech recognition. Use Chrome or Edge.' : 'This browser cannot capture the microphone.', true);
     return;
   }
   started = true;
@@ -349,13 +478,22 @@ renderer.setAnimationLoop(() => {
     avatar.setLayer('speech', speaker.mouthWeights());
     avatar.setLayer('face', face.update(clock.elapsedTime, dt, speaker.playing, speaker.level, state === 'thinking'));
     avatar.setHeadMotion(face.headEnergy, face.headNod, face.headYaw);
+    if (walker) {
+      walker.update(dt, walkSpeed);
+      avatar.setClip('walk', walker.weight);
+      // The shadow-casting light travels with the character, so the shadow never leaves its patch.
+      key.position.copy(avatar.root.position).add(KEY_OFFSET);
+      key.target.position.copy(avatar.root.position).add(AIM);
+    }
     avatar.update(clock.elapsedTime, dt);
+    updateCamera(dt);
   }
+  stage.update(clock.elapsedTime, dt, renderer.domElement.height);
   renderer.render(scene, camera);
 });
 
 // Debug handle for poking at the scene from the browser console.
-Object.assign(window, { claudetalk: { scene, camera, speaker, face } });
+Object.assign(window, { claudetalk: { scene, camera, speaker, face, stage, walkTo } });
 
 resize();
 setState('idle');

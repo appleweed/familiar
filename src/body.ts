@@ -145,6 +145,11 @@ export class Body {
     }
   }
 
+  /** Every bone this class poses each frame. */
+  get bones(): THREE.Object3D[] {
+    return [...this.joints.values()].map((j) => j.bone).concat(this.fingers.map((f) => f.joint.bone));
+  }
+
   /** True when the model has arms to move. */
   get hasArms(): boolean {
     return this.joints.has('armL') && this.joints.has('armR');

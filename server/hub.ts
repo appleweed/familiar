@@ -4,10 +4,19 @@
 //
 // Server -> page:  {type:"speak", id, text, expression?} | {type:"stop"} | {type:"state", state}
 //                  | {type:"panel", side, title?, content} | {type:"panel-close", side}
-// Page -> server:  {type:"panel-closed", side} | {type:"ready"} | {type:"muted", muted} | {type:"heard", text} | {type:"spoke", id, interrupted, error?}
+//                  | {type:"stage", op, ...}  objects, effects, sounds and backdrop (see src/stage.ts)
+// Page -> server:  {type:"stage-problem", message} | {type:"panel-closed", side} | {type:"ready"} | {type:"muted", muted} | {type:"heard", text} | {type:"spoke", id, interrupted, error?}
 import { WebSocket, type WebSocketServer } from 'ws';
 
 export type PanelSide = 'left' | 'right';
+
+export interface StageObject {
+  name: string;
+  url: string;
+  place: string;
+  size: number;
+  spin: boolean;
+}
 
 export type AvatarState = 'idle' | 'listening' | 'thinking' | 'speaking';
 
@@ -63,11 +72,13 @@ export class Hub {
       this.ready = false;
       // A reloaded page starts empty: put back whatever the agent has on show.
       for (const [side, panel] of this.panels) ws.send(JSON.stringify({ type: 'panel', side, ...panel }));
+      for (const object of this.objects.values()) ws.send(JSON.stringify({ type: 'stage', op: 'object', ...object }));
+      if (this.backdrop) ws.send(JSON.stringify({ type: 'stage', op: 'backdrop', url: this.backdrop }));
 
       ws.on('message', (raw) => {
         let msg: {
           type?: string; text?: string; id?: number; interrupted?: boolean; error?: string; muted?: boolean;
-          quietMs?: number; firstAudioMs?: number; side?: string;
+          quietMs?: number; firstAudioMs?: number; side?: string; message?: string;
         };
         try {
           msg = JSON.parse(raw.toString());
@@ -76,6 +87,8 @@ export class Hub {
         }
         if (msg.type === 'ready') {
           this.ready = true;
+        } else if (msg.type === 'stage-problem' && typeof msg.message === 'string') {
+          this.problems.push(msg.message.slice(0, 300));
         } else if (msg.type === 'panel-closed' && (msg.side === 'left' || msg.side === 'right')) {
           this.panels.delete(msg.side);
           this.dismissed.push(msg.side);
@@ -166,6 +179,47 @@ export class Hub {
   /** Panels the person closed themselves since the last call. */
   takeDismissed(): PanelSide[] {
     return this.dismissed.splice(0);
+  }
+
+  // What the agent has put in the scene. Kept so a reloaded page gets it back.
+  private readonly objects = new Map<string, StageObject>();
+  private backdrop: string | null = null;
+  private readonly problems: string[] = [];
+
+  showObject(object: StageObject): void {
+    this.requireOpenPage();
+    this.objects.set(object.name, object);
+    this.send({ type: 'stage', op: 'object', ...object });
+  }
+
+  /** Returns the names removed. */
+  removeObject(name: string): string[] {
+    this.requireOpenPage();
+    const gone = [...this.objects.keys()].filter((n) => name === 'all' || n === name);
+    for (const n of gone) this.objects.delete(n);
+    this.send({ type: 'stage', op: 'remove', name });
+    return gone;
+  }
+
+  objectNames(): string[] {
+    return [...this.objects.keys()];
+  }
+
+  /** One-off page action that leaves nothing to restore: an effect, or a sound starting or stopping. */
+  stage(payload: object): void {
+    this.requirePage();
+    this.send({ type: 'stage', ...payload });
+  }
+
+  setBackdrop(url: string | null): void {
+    this.requireOpenPage();
+    this.backdrop = url;
+    this.send({ type: 'stage', op: 'backdrop', url });
+  }
+
+  /** Things the page could not show or play since the last call. */
+  takeProblems(): string[] {
+    return this.problems.splice(0);
   }
 
   /** Speaks through the avatar and resolves when playback ends or is interrupted. */
