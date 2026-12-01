@@ -19,7 +19,6 @@ const statusEl = $('#status');
 const reportEl = $('#report');
 const dropHint = $('#drop');
 const startBtn = $<HTMLButtonElement>('#start');
-const headphones = $<HTMLInputElement>('#headphones');
 const stateEl = $('#state');
 const captionEl = $('#caption');
 const micEl = $('#mic');
@@ -360,15 +359,53 @@ function sendLink(payload: object): void {
 /** When the latest interim transcript arrived; 0 between phrases. For latency timing. */
 let lastPartialAt = 0;
 
+/**
+ * Set while an echo test runs: the avatar speaks with the microphone left open, and
+ * everything the recogniser makes of it is collected here instead of being passed on.
+ */
+let echoProbe: { partials: number; finals: string[] } | undefined;
+
+async function runEchoTest(id: number, text: string): Promise<void> {
+  if (!started) {
+    sendLink({ type: 'echo-result', id, error: 'The person has not pressed Start on the avatar page.' });
+    return;
+  }
+  const probe = (echoProbe = { partials: 0, finals: [] as string[] });
+  ears.setEchoMuted(false);
+  // Every voice counts for this test, the avatar's own most of all.
+  ears.setFocus(false);
+  caption('Claude', text);
+  const result = await speaker.speakAndWait(text);
+  // Recognition lags the sound, and an unfinished phrase is held back a little: give it time to arrive.
+  await new Promise((r) => setTimeout(r, 3500));
+  echoProbe = undefined;
+  // The test voice must not become the one voice being followed.
+  ears.setFocus(!browserEars);
+  sendLink({
+    type: 'echo-result',
+    id,
+    partials: probe.partials,
+    finals: probe.finals,
+    error: result.silentPreview ? `No audio was produced: ${result.error}` : undefined,
+  });
+}
+
 const earsHandlers: EarsHandlers = {
   onPartial(text) {
-    // With headphones the microphone cannot hear the avatar, so any speech
-    // picked up while it talks is the person cutting in.
-    if (speaker.playing && headphones.checked) speaker.stop();
+    if (echoProbe) {
+      echoProbe.partials++;
+      return;
+    }
+    // The microphone stays open while the avatar talks, so speech picked up then is the person cutting in.
+    if (speaker.playing && openMic) speaker.stop();
     lastPartialAt = performance.now();
     caption('You', text, true);
   },
   onFinal(text) {
+    if (echoProbe) {
+      echoProbe.finals.push(text);
+      return;
+    }
     caption('You', text);
     // quietMs: how long recognition waited after the last word before calling the phrase finished.
     const quietMs = lastPartialAt ? Math.round(performance.now() - lastPartialAt) : undefined;
@@ -392,13 +429,19 @@ const earsHandlers: EarsHandlers = {
   },
 };
 
+/**
+ * Whether the microphone stays open while the avatar talks, which lets the person interrupt.
+ * It relies on the browser cancelling the echo of the computer's own speakers; the echo_test
+ * tool measures whether that works on a given setup. ?mic=closed pauses listening during
+ * speech instead, for a setup where the avatar hears itself.
+ */
+const openMic = new URLSearchParams(location.search).get('mic') !== 'closed' && new URLSearchParams(location.search).get('ears') !== 'browser';
+
 // ?ears=browser falls back to the browser's own recognition (no speaker separation).
 const browserEars = new URLSearchParams(location.search).get('ears') === 'browser';
 const ears: Listener = browserEars ? new Ears(earsHandlers) : new ScribeEars(earsHandlers);
-const focusBox = $<HTMLInputElement>('#focus');
-if (browserEars) focusBox.closest('label')!.hidden = true;
-ears.setFocus(focusBox.checked && !browserEars);
-focusBox.addEventListener('change', () => ears.setFocus(focusBox.checked));
+// One voice is followed: the first heard after Start. Others in the room are left out.
+ears.setFocus(!browserEars);
 
 /** A face for lines the agent sent without one, read off the words themselves. */
 function guessExpression(text: string): Expression {
@@ -428,11 +471,9 @@ function handleSpeak(id: number, text: string, expression: Expression): void {
     setState('speaking');
     face.setExpression(expression);
     caption('Claude', text);
-    // Without headphones the microphone hears the speakers, so stop listening
-    // while talking; the person then cannot interrupt.
-    if (!headphones.checked) ears.setEchoMuted(true);
+    if (!openMic) ears.setEchoMuted(true);
     const result = await speaker.speakAndWait(text);
-    if (!headphones.checked) {
+    if (!openMic) {
       // Let the room echo die down before listening again.
       await new Promise((r) => setTimeout(r, 250));
     }
@@ -473,6 +514,9 @@ function connectLink(): void {
       panels.show(msg.side, msg.title || undefined, msg.content);
     } else if (msg.type === 'panel-close') {
       panels.hide(msg.side === 'left' || msg.side === 'right' ? msg.side : 'all');
+    } else if (msg.type === 'echo-test' && typeof msg.id === 'number' && typeof msg.text === 'string') {
+      const { id, text } = msg;
+      speakChain = speakChain.then(() => runEchoTest(id, text));
     } else if (msg.type === 'stage') {
       handleStage(msg as Record<string, unknown>);
     } else if (msg.type === 'stop') {

@@ -11,6 +11,13 @@ import { tuningOverrides } from './tuning.js';
 
 export type PanelSide = 'left' | 'right';
 
+export interface EchoResult {
+  /** Interim transcripts that arrived while the avatar was talking. */
+  partials: number;
+  /** Finished phrases the recogniser produced. */
+  finals: string[];
+}
+
 export interface StageObject {
   name: string;
   url: string;
@@ -81,7 +88,7 @@ export class Hub {
       ws.on('message', (raw) => {
         let msg: {
           type?: string; text?: string; id?: number; interrupted?: boolean; error?: string; muted?: boolean;
-          quietMs?: number; firstAudioMs?: number; side?: string; message?: string;
+          quietMs?: number; firstAudioMs?: number; side?: string; message?: string; partials?: number; finals?: unknown;
         };
         try {
           msg = JSON.parse(raw.toString());
@@ -90,6 +97,12 @@ export class Hub {
         }
         if (msg.type === 'ready') {
           this.ready = true;
+        } else if (msg.type === 'echo-result' && typeof msg.id === 'number') {
+          const pending = this.echoTests.get(msg.id);
+          if (!pending) return;
+          this.echoTests.delete(msg.id);
+          if (msg.error) pending.reject(new AvatarUnavailable(msg.error));
+          else pending.resolve({ partials: Number(msg.partials) || 0, finals: Array.isArray(msg.finals) ? msg.finals.map(String) : [] });
         } else if (msg.type === 'stage-problem' && typeof msg.message === 'string') {
           this.problems.push(msg.message.slice(0, 300));
         } else if (msg.type === 'panel-closed' && (msg.side === 'left' || msg.side === 'right')) {
@@ -206,6 +219,24 @@ export class Hub {
 
   objectNames(): string[] {
     return [...this.objects.keys()];
+  }
+
+  private readonly echoTests = new Map<number, { resolve: (r: EchoResult) => void; reject: (e: Error) => void }>();
+
+  /**
+   * Has the avatar say something with the microphone left open, and reports what
+   * the recogniser heard: a measure of how much of its own voice leaks back in.
+   */
+  echoTest(text: string): Promise<EchoResult> {
+    this.requirePage();
+    const id = this.nextId++;
+    return new Promise<EchoResult>((resolve, reject) => {
+      this.echoTests.set(id, { resolve, reject });
+      setTimeout(() => {
+        if (this.echoTests.delete(id)) reject(new AvatarUnavailable('The echo test did not finish in time.'));
+      }, 50_000);
+      this.send({ type: 'echo-test', id, text });
+    });
   }
 
   /** Passes a live animation adjustment to the page, started or not. */

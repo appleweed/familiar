@@ -276,6 +276,41 @@ function buildServer(hub: Hub): McpServer {
   );
 
   server.registerTool(
+    'echo_test',
+    {
+      title: 'Test whether the microphone hears the avatar',
+      description:
+        'For setting up: the character says a test sentence with the microphone left open, and this reports what ' +
+        'speech recognition made of it. Nothing heard means the computer is cancelling the echo of its own speakers, ' +
+        'so the person can interrupt the character without headphones. Ask the person to stay quiet for the ten ' +
+        'seconds or so it takes, and say what speakers and microphone they are using.',
+      inputSchema: {
+        text: z.string().min(1).max(300).optional().describe('What to say (default: a sentence of ordinary length).'),
+      },
+    },
+    async ({ text: words }) => {
+      try {
+        const said = words ?? 'This is a test of whether I can hear my own voice through the microphone while I am speaking to you.';
+        const result = await hub.echoTest(said);
+        const heard = result.finals.join(' ').trim();
+        const saidWords = said.toLowerCase().match(/[a-z']+/g) ?? [];
+        const heardWords = new Set(heard.toLowerCase().match(/[a-z']+/g) ?? []);
+        const leaked = saidWords.filter((w) => heardWords.has(w)).length;
+        const share = Math.round((100 * leaked) / Math.max(1, saidWords.length));
+        return text(
+          `Said: "${said}"\nRecogniser heard: ${heard ? `"${heard}"` : 'nothing'}\n` +
+            `Interim transcripts while speaking: ${result.partials}. Words of the sentence that came back: ${leaked} of ${saidWords.length} (${share}%).\n` +
+            (result.partials === 0 && !heard
+              ? 'No echo reached the recogniser: it is safe to keep listening while speaking.'
+              : 'The avatar heard itself: keep the microphone paused while it speaks on this setup, or use headphones.'),
+        );
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
     'tune',
     {
       title: 'Adjust the animation live',

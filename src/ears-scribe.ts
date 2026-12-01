@@ -239,7 +239,12 @@ export class ScribeEars implements Listener {
         const labelled = msg.words.filter((w) => w.speaker_id);
         if (labelled.length && labelled.every((w) => w.speaker_id !== this.focus)) return;
       }
-      if (this.heldPhrase) clearTimeout(this.holdTimer);
+      // Still talking: start the wait again. It is restarted, not cancelled, because a stray noise
+      // can raise an interim transcript that never becomes a phrase, and the held words must still go out.
+      if (this.heldPhrase) {
+        clearTimeout(this.holdTimer);
+        this.holdTimer = window.setTimeout(() => this.releaseHeld(), T.unfinished_phrase_wait_seconds * 1000);
+      }
       this.handlers.onPartial(this.heldPhrase ? `${this.heldPhrase} ${text}` : text);
     } else if (type === 'committed_transcript' || type === 'committed_transcript_with_timestamps') {
       const text = (msg.text ?? '').trim();
