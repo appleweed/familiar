@@ -10,13 +10,28 @@ const MODEL_ID = process.env.ELEVENLABS_STT_MODEL_ID ?? 'scribe_v3_live';
  * below about 0.4 s a mid-sentence breath splits one request into two. */
 const SILENCE_SECS = Number(process.env.STT_SILENCE_SECS ?? 0.5);
 
-export const sttSummary = API_KEY ? `${MODEL_ID}, ${SILENCE_SECS}s end-of-phrase` : 'no key';
+/**
+ * Which recogniser the page uses unless it asks otherwise: "local" runs on this
+ * computer (stt-local.ts); "elevenlabs" is the cloud one. Without an ElevenLabs
+ * key, local is the only one that can work, so it becomes the default.
+ */
+const DEFAULT_PROVIDER: 'local' | 'elevenlabs' =
+  process.env.STT_PROVIDER === 'local' || (!API_KEY && process.env.STT_PROVIDER !== 'elevenlabs') ? 'local' : 'elevenlabs';
 
-export async function handleSttToken(_req: IncomingMessage, res: ServerResponse): Promise<void> {
+export const sttSummary = DEFAULT_PROVIDER === 'local' ? `local, ${SILENCE_SECS}s end-of-phrase` : `${MODEL_ID}, ${SILENCE_SECS}s end-of-phrase`;
+
+export async function handleSttToken(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const reply = (status: number, body: object) => {
     res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
     res.end(JSON.stringify(body));
   };
+  const asked = new URL(req.url ?? '/', 'http://localhost').searchParams.get('provider');
+  const provider = asked === 'local' || asked === 'elevenlabs' ? asked : DEFAULT_PROVIDER;
+  if (provider === 'local') {
+    // No token needed: the page connects to this server's own /stt.
+    reply(200, { provider: 'local' });
+    return;
+  }
   if (!API_KEY) {
     reply(503, { error: 'ELEVENLABS_API_KEY is not set in .env.' });
     return;
@@ -30,5 +45,5 @@ export async function handleSttToken(_req: IncomingMessage, res: ServerResponse)
     reply(502, { error: `ElevenLabs refused a recognition token (HTTP ${upstream.status}).` });
     return;
   }
-  reply(200, { token: body.token, model: MODEL_ID, silenceSecs: SILENCE_SECS });
+  reply(200, { provider: 'elevenlabs', token: body.token, model: MODEL_ID, silenceSecs: SILENCE_SECS });
 }

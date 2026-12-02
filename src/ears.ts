@@ -43,6 +43,8 @@ export interface Listener {
   setUserMuted(muted: boolean): void;
   /** Listen to one voice only: the first one heard after this is turned on. */
   setFocus(on: boolean): void;
+  /** Switches recogniser, where there is more than one to choose from. */
+  setProvider?(provider: string): void;
 }
 
 /** A phrase that began while muted is dropped; give up waiting for it to end after this long. */

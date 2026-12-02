@@ -209,6 +209,8 @@ function handleStage(msg: Record<string, unknown>): void {
   } else if (msg.op === 'camera') {
     shot = msg.shot === 'wide' ? 'wide' : 'close';
     wideUntil = 0;
+  } else if (msg.op === 'ears') {
+    ears.setProvider?.(str(msg.provider));
   } else if (msg.op === 'voice') {
     speaker.setVoice(str(msg.provider), str(msg.voice) || undefined);
   } else if (msg.op === 'tune') {

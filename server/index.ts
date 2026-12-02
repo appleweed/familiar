@@ -2,7 +2,8 @@
 //   POST /mcp     MCP endpoint an agent connects to (speak, listen)
 //   WS   /avatar  control link to the avatar page
 //   WS   /tts     voice proxy the page streams speech through
-//   GET  /stt-token  short-lived speech recognition token for the page
+//   GET  /stt-token  which recogniser the page should use, with a short-lived token for the cloud one
+//   WS   /stt        local speech recognition: the page streams microphone audio, transcripts come back
 //   GET  /asset/…    models, sounds and images the agent has put in the scene
 //   GET  /…          the built avatar page, when there is one (the desktop app uses this;
 //                    in development Vite serves the page and proxies the rest here)
@@ -15,6 +16,7 @@ import { handleAsset } from './assets.js';
 import { Hub } from './hub.js';
 import { handleMcp } from './mcp.js';
 import { handleSttToken, sttSummary } from './stt.js';
+import { attachLocalStt } from './stt-local.js';
 import { attachTts, ttsSummary } from './tts.js';
 
 const PORT = Number(process.env.TTS_PORT ?? 8787);
@@ -68,12 +70,14 @@ const http = createServer((req, res) => {
 
 const ttsWss = new WebSocketServer({ noServer: true });
 const avatarWss = new WebSocketServer({ noServer: true });
+const sttWss = new WebSocketServer({ noServer: true });
+attachLocalStt(sttWss);
 attachTts(ttsWss);
 hub.attach(avatarWss);
 
 http.on('upgrade', (req, socket, head) => {
   const path = new URL(req.url ?? '/', 'http://localhost').pathname;
-  const wss = path === '/tts' ? ttsWss : path === '/avatar' ? avatarWss : null;
+  const wss = path === '/tts' ? ttsWss : path === '/avatar' ? avatarWss : path === '/stt' ? sttWss : null;
   if (!wss) {
     socket.destroy();
     return;

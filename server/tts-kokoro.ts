@@ -1,35 +1,56 @@
-// Local voice: Kokoro-82M running on the CPU through ONNX, no account and no
-// network once the model is downloaded (about 330 MB, on first use).
+// Local voice: Kokoro-82M running on the CPU through sherpa-onnx, no account and
+// no network once the model is downloaded (about 350 MB, on first use).
 //
 // It speaks the same protocol to the page as the ElevenLabs proxy in tts.ts:
 // {audio: base64 16-bit PCM at 24 kHz, alignment: {chars, charStartTimesMs,
 // charDurationsMs}} per piece of speech, so the page cannot tell them apart.
-import { resolve } from 'node:path';
+import { join } from 'node:path';
 import { WebSocket } from 'ws';
+import { MODEL_THREADS, modelFolder, sherpa } from './models.js';
 
-const MODEL_ID = process.env.KOKORO_MODEL_ID ?? 'onnx-community/Kokoro-82M-v1.0-ONNX';
-/** fp32 is the fastest on a CPU by a wide margin; the quantised variants are smaller but several times slower. */
-const DTYPE = (process.env.KOKORO_DTYPE ?? 'fp32') as 'fp32' | 'fp16' | 'q8' | 'q4';
 export const KOKORO_DEFAULT_VOICE = process.env.KOKORO_VOICE ?? 'af_heart';
 
+/**
+ * The English voices, in the model's own order: a voice is chosen by its position.
+ * a/b is American or British, f/m female or male. (The model also holds voices for
+ * other languages after these; they need their own pronunciation tables.)
+ */
+const VOICES = [
+  'af_alloy', 'af_aoede', 'af_bella', 'af_heart', 'af_jessica', 'af_kore', 'af_nicole', 'af_nova', 'af_river', 'af_sarah', 'af_sky',
+  'am_adam', 'am_echo', 'am_eric', 'am_fenrir', 'am_liam', 'am_michael', 'am_onyx', 'am_puck', 'am_santa',
+  'bf_alice', 'bf_emma', 'bf_isabella', 'bf_lily', 'bm_daniel', 'bm_fable', 'bm_george', 'bm_lewis',
+];
+
 interface Engine {
-  voices: Record<string, unknown>;
+  voices: Record<string, number>;
   generate(text: string, options: { voice: string; speed?: number }): Promise<{ audio: Float32Array; sampling_rate: number }>;
 }
 
 let engine: Promise<Engine> | undefined;
 
-/** Loads the model once; later callers share it. Starts the download on first use. */
+/** Loads the model once; later callers share it. Downloads it on first use. */
 export function loadKokoro(): Promise<Engine> {
   engine ??= (async () => {
     const started = Date.now();
-    const transformers = await import('@huggingface/transformers');
-    // Keep the model out of node_modules, so reinstalling packages does not download it again.
-    transformers.env.cacheDir = process.env.MODEL_CACHE_DIR ?? resolve('.cache', 'models');
-    const { KokoroTTS } = await import('kokoro-js');
-    const tts = (await KokoroTTS.from_pretrained(MODEL_ID, { dtype: DTYPE, device: 'cpu' })) as unknown as Engine;
-    console.log(`[kokoro] ready in ${((Date.now() - started) / 1000).toFixed(1)}s (${Object.keys(tts.voices).length} voices)`);
-    return tts;
+    const dir = await modelFolder('tts-models', 'kokoro-multi-lang-v1_0', 'voices.bin', 'the local voice, about 350 MB');
+    const tts = await sherpa.OfflineTts.createAsync({
+      model: {
+        kokoro: { model: join(dir, 'model.onnx'), voices: join(dir, 'voices.bin'), tokens: join(dir, 'tokens.txt'), lexicon: join(dir, 'lexicon-us-en.txt') },
+        numThreads: MODEL_THREADS,
+        provider: 'cpu',
+      },
+      maxNumSentences: 1,
+    });
+    const voices = Object.fromEntries(VOICES.map((name, id) => [name, id]));
+    console.log(`[kokoro] ready in ${((Date.now() - started) / 1000).toFixed(1)}s (${VOICES.length} voices)`);
+    return {
+      voices,
+      async generate(text, { voice, speed }) {
+        // Electron does not allow buffers that live outside its own memory, so ask for a copy.
+        const out = await tts.generateAsync({ text, sid: voices[voice] ?? voices.af_heart, speed: speed ?? 1, enableExternalBuffer: false });
+        return { audio: Float32Array.from(out.samples), sampling_rate: out.sampleRate };
+      },
+    };
   })();
   engine.catch(() => {
     engine = undefined;

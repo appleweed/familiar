@@ -10,6 +10,7 @@ export default defineConfig({
     proxy: {
       '/tts': { target, ws: true },
       '/avatar': { target, ws: true },
+      '/stt': { target, ws: true },
       '/asset': { target: `http://127.0.0.1:${serverPort}` },
       '/stt-token': { target: `http://127.0.0.1:${serverPort}` },
     },

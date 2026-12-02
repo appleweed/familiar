@@ -51,6 +51,9 @@ async function startServer() {
     return;
   }
   process.chdir(dataFolder());
+  // Models packed with the app are used as they are; otherwise they download on first use.
+  const packed = join(process.resourcesPath, 'models');
+  if (app.isPackaged && existsSync(join(packed, 'sherpa'))) process.env.MODEL_CACHE_DIR = packed;
   process.env.CLAUDETALK_STATIC = join(root, 'dist');
   process.env.AVATAR_PAGE_URL = 'the ClaudeTalk app';
   const server = join(root, 'dist-server', 'index.mjs');

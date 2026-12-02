@@ -6,3 +6,7 @@ public/decoders/
 .cache/
 dist-server/
 release/
+__pycache__/
+# Meshy task records hold signed download links
+assets/meshy/**/meta.json
+assets/meshy/**/create.json

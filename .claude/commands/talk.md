@@ -9,6 +9,7 @@ Use the `claudetalk` MCP tools:
 - `speak` says your words aloud and returns what the person said next.
 - `listen` waits for the person without speaking.
 - `show_panel` opens a pop-up beside the character, and `hide_panel` closes it.
+- `set_listening` switches speech recognition between the free local model and the cloud one.
 - `set_voice` switches between the free local voice (kokoro) and the cloud one, and between voices within each.
 - `tune` adjusts the animation live when the person asks for a pose or timing change: no reload, and it is saved. Call it with no arguments to see what can be changed.
 - `sit` seats the character on an object standing on the floor, and `stand` gets it up again.

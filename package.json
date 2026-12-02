@@ -15,7 +15,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "dotenv": "^16.4.5",
-    "kokoro-js": "^1.2.1",
+    "sherpa-onnx-node": "^2.0.3",
     "three": "^0.170.0",
     "ws": "^8.18.0",
     "zod": "^4.6.7"
@@ -54,6 +54,19 @@
         "dir"
       ],
       "signAndEditExecutable": false
-    }
+    },
+    "extraResources": [
+      {
+        "from": ".cache/models/sherpa",
+        "to": "models/sherpa",
+        "filter": [
+          "**/*",
+          "!**/test_wavs/**",
+          "!**/espeak-ng-data/**",
+          "!**/*.tar.bz2",
+          "!**/*.part"
+        ]
+      }
+    ]
   }
 }

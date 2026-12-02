@@ -83,6 +83,7 @@ export class Hub {
       for (const [side, panel] of this.panels) ws.send(JSON.stringify({ type: 'panel', side, ...panel }));
       ws.send(JSON.stringify({ type: 'stage', op: 'tune', values: tuningOverrides() }));
       for (const object of this.objects.values()) ws.send(JSON.stringify({ type: 'stage', op: 'object', ...object }));
+      if (this.ears) ws.send(JSON.stringify({ type: 'stage', op: 'ears', provider: this.ears }));
       if (this.voice) ws.send(JSON.stringify({ type: 'stage', op: 'voice', ...this.voice }));
       if (this.backdrop) ws.send(JSON.stringify({ type: 'stage', op: 'backdrop', url: this.backdrop }));
 
@@ -203,6 +204,15 @@ export class Hub {
   private backdrop: string | null = null;
   /** The voice the agent chose, if any; otherwise the server default is used. */
   private voice: { provider: string; voice?: string } | null = null;
+
+  /** The recogniser the agent chose, if any. */
+  private ears: string | null = null;
+
+  setEars(provider: string): void {
+    this.requireOpenPage();
+    this.ears = provider || null;
+    this.send({ type: 'stage', op: 'ears', provider });
+  }
 
   setVoice(provider: string, voice: string | undefined): void {
     this.requireOpenPage();

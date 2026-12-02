@@ -308,6 +308,27 @@ function buildServer(hub: Hub): McpServer {
   );
 
   server.registerTool(
+    'set_listening',
+    {
+      title: 'Change how speech is recognised',
+      description:
+        'Switches speech recognition between "local" (a free model running on this computer, no account) and ' +
+        '"elevenlabs" (the cloud service). "default" goes back to what the app is set up with. Both follow one ' +
+        'speaker when several people are talking. The local one takes a few seconds to load the first time, and ' +
+        'downloads its model (about half a gigabyte) the very first time.',
+      inputSchema: { provider: z.enum(['local', 'elevenlabs', 'default']).describe('Which recogniser.') },
+    },
+    async ({ provider }) => {
+      try {
+        hub.setEars(provider === 'default' ? '' : provider);
+        return text(`Listening set to ${provider}. It takes effect within a few seconds.`);
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
     'echo_test',
     {
       title: 'Test whether the microphone hears the avatar',

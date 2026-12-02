@@ -39,7 +39,12 @@ registerProcessor('claudetalk-tap', class extends AudioWorkletProcessor {
 });`;
 
 /** A phrase that reads as finished: it ends a sentence. Anything else may be a pause for thought. */
-const COMPLETE = /[.!?…]["')]]*$/;
+const COMPLETE = /[.!?…]["')\]]*$/;
+/**
+ * A last word that leaves a sentence hanging ("maybe we could", "and then the"), whatever
+ * punctuation follows it: some recognisers put a full stop on every phrase.
+ */
+const DANGLING = /\b(and|or|but|so|because|to|the|a|an|of|for|with|that|if|when|could|would|should|like|maybe|um|uh|my|your)[.,…]*$/i;
 
 /** Errors where trying again will not help. */
 const FATAL = new Set(['auth_error', 'quota_exceeded', 'unaccepted_terms', 'invalid_request']);
@@ -62,6 +67,16 @@ export class ScribeEars implements Listener {
   /** Finished phrases waiting for their speaker labels, by segment. */
   private readonly held = new Map<number, { text: string; timer: number }>();
 
+  private provider: string | undefined;
+
+  /** Switches between the local recogniser and the cloud one ("local", "elevenlabs", or "" for the server's default). */
+  setProvider(provider: string): void {
+    this.provider = provider || undefined;
+    this.retryMs = 200;
+    // Dropping the connection makes it reconnect, which asks the server afresh.
+    this.socket?.close();
+  }
+
   /** A phrase that stopped mid-sentence, kept back in case the person goes on. */
   private heldPhrase = '';
   private holdTimer: number | undefined;
@@ -77,7 +92,7 @@ export class ScribeEars implements Listener {
   private finish(text: string): void {
     clearTimeout(this.holdTimer);
     const phrase = `${this.heldPhrase} ${text}`.trim();
-    if (COMPLETE.test(phrase) || T.unfinished_phrase_wait_seconds <= 0) {
+    if ((COMPLETE.test(phrase) && !DANGLING.test(phrase)) || T.unfinished_phrase_wait_seconds <= 0) {
       this.heldPhrase = '';
       this.handlers.onFinal(phrase);
       return;
@@ -183,18 +198,26 @@ export class ScribeEars implements Listener {
     if (!this.wanted || this.connecting || this.socket) return;
     this.connecting = true;
     try {
-      const res = await fetch('/stt-token');
-      const info = (await res.json()) as { token?: string; model?: string; silenceSecs?: number; error?: string };
-      if (!res.ok || !info.token) throw new Error(info.error ?? `token request failed (HTTP ${res.status})`);
+      // The agent's choice, then ?ears=local or ?ears=elevenlabs on the page address; otherwise the server decides.
+      const asked = this.provider ?? new URLSearchParams(location.search).get('ears');
+      const res = await fetch(asked === 'local' || asked === 'elevenlabs' ? `/stt-token?provider=${asked}` : '/stt-token');
+      const info = (await res.json()) as { provider?: string; token?: string; model?: string; silenceSecs?: number; error?: string };
+      const local = info.provider === 'local';
+      if (!res.ok || (!local && !info.token)) throw new Error(info.error ?? `token request failed (HTTP ${res.status})`);
       const query = new URLSearchParams({
         model_id: info.model ?? 'scribe_v3_live',
-        token: info.token,
+        token: info.token ?? '',
         audio_format: `pcm_${SAMPLE_RATE}`,
         commit_strategy: 'vad',
         vad_silence_threshold_secs: String(info.silenceSecs ?? 0.6),
         diarize: 'true',
       });
-      const ws = new WebSocket(`wss://api.elevenlabs.io/v1/speech-to-text/realtime?${query}`);
+      // The local recogniser on this app's own server speaks the same messages as the cloud one.
+      const ws = new WebSocket(
+        local
+          ? `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/stt`
+          : `wss://api.elevenlabs.io/v1/speech-to-text/realtime?${query}`,
+      );
       this.socket = ws;
       ws.onmessage = (ev) => this.onMessage(ws, String(ev.data));
       ws.onclose = () => {
