@@ -192,9 +192,13 @@ export class Body {
   }
 
   /** While the agent works on an answer, a hand drifts to the chin now and then. */
-  setThinking(thinking: boolean): void {
+  setThinking(thinking: boolean, long = false): void {
     this.thinking = thinking;
+    // Known to be a long wait: the hand goes to the chin straight away.
+    if (thinking && long && !this.longThought) this.nextPonder = Math.min(this.nextPonder, 0);
+    this.longThought = thinking && long;
   }
+  private longThought = false;
 
   /** How far the gesture tips the head sideways and lifts the chin, for whoever poses the head. */
   get headTilt(): number {
@@ -354,7 +358,7 @@ export class Body {
     if (this.thinking && !talking && !acting) {
       if (!this.thinkingSince) {
         this.thinkingSince = time;
-        this.nextPonder = time + 1.2;
+        this.nextPonder = this.longThought ? time + 0.15 : time + 1.2;
       }
       if (time >= this.nextPonder) {
         const seconds = 4 + Math.random() * 4;

@@ -156,7 +156,10 @@ function buildServer(hub: Hub): McpServer {
         }
         if (walk_to) hub.stage({ op: 'walk', place: walk_to });
         const outcome = await hub.speak(words, expression, extra.signal, gesture);
-        if (wait_for_reply === false && !outcome.interrupted) return text('Spoken.');
+        if (wait_for_reply === false && !outcome.interrupted) {
+          hub.working();
+          return text('Spoken.');
+        }
         const seconds = wait_seconds ?? DEFAULT_WAIT_SECONDS;
         const reply = await hub.listen(seconds * 1000, extra.signal);
         return text(withPanelNote(hub, heardOrSeen(hub, reply, seconds, outcome.interrupted)));

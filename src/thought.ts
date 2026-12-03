@@ -29,16 +29,19 @@ export class ThoughtBubble {
 
   /**
    * @param thinking whether the agent is busy
+   * @param long     whether the wait is known to be a long one
    * @param head     where the head is, in the world
    * @param height   the character's height, which sets the bubble's size
    */
-  update(time: number, dt: number, thinking: boolean, head: THREE.Vector3, height: number): void {
+  update(time: number, dt: number, thinking: boolean, long: boolean, head: THREE.Vector3, height: number): void {
     if (thinking !== this.wanted) {
       this.wanted = thinking;
       this.wantedSince = time;
     }
-    // A short thought needs no bubble: it appears only once the wait is long enough to notice.
-    const target = this.wanted && time - this.wantedSince > 0.6 ? 1 : 0;
+    // Only for longer thinking or work. When the agent has said it is going off to do something,
+    // the wait is known to be long and the bubble comes up at once, with the body language. An
+    // ordinary pause before a reply gets none unless it drags on.
+    const target = this.wanted && (long || time - this.wantedSince > 2.5) ? 1 : 0;
     this.shown += (target - this.shown) * (1 - Math.exp(-dt * (target ? 9 : 14)));
     if (this.shown < 0.01) {
       this.sprite.visible = false;

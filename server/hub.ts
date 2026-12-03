@@ -203,6 +203,15 @@ export class Hub {
     this.send({ type: 'state', state });
   }
 
+  /**
+   * The agent has said it is going off to do something (it spoke without waiting for an answer),
+   * so a longer wait is known to be coming: the page shows that at once, not after a delay.
+   */
+  working(): void {
+    if (this.waiter || this.speaking.size) return;
+    this.send({ type: 'state', state: 'thinking', long: true });
+  }
+
   private requirePage(): void {
     if (!this.page || this.page.readyState !== WebSocket.OPEN) {
       throw new AvatarUnavailable(`The avatar page is not open. Ask the person to open ${this.pageUrl} and press Start.`);

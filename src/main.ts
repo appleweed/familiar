@@ -350,7 +350,11 @@ const STATE_LABEL: Record<AvatarState, string> = {
   speaking: 'Speaking',
 };
 
+/** True when the agent has said it is going off to work, so the wait is known to be a long one. */
+let longWork = false;
+
 function setState(next: AvatarState): void {
+  if (next !== 'thinking') longWork = false;
   state = next;
   stateEl.textContent = started ? STATE_LABEL[next] : 'Not started';
   stateEl.dataset.state = started ? next : 'off';
@@ -457,7 +461,9 @@ const eyes: Eyes = new Eyes({
     // A gesture usually comes with words. Give the words a moment, and let the gesture
     // stand as the answer only if none came.
     const at = performance.now();
-    setTimeout(() => sendLink({ type: 'seen', text, answer: lastSpeechAt < at - 1500 }), 1400);
+    // People nod along with their own words: it only stands alone after a few seconds of quiet,
+    // with the lips still.
+    setTimeout(() => sendLink({ type: 'seen', text, answer: lastSpeechAt < at - 4000 && eyes.lipsStill(2000) }), 1400);
   },
   onPoint(side) {
     face.lookToward(side);
@@ -573,7 +579,7 @@ function connectLink(): void {
   };
   ws.onmessage = (ev) => {
     let msg: {
-      type?: string; id?: number; text?: string; state?: AvatarState; expression?: string; gesture?: string;
+      type?: string; id?: number; text?: string; state?: AvatarState; expression?: string; gesture?: string; long?: boolean;
       side?: Side | 'all'; title?: string; content?: string;
     };
     try {
@@ -599,6 +605,7 @@ function connectLink(): void {
     } else if (msg.type === 'stop') {
       speaker.stop();
     } else if (msg.type === 'state' && msg.state && state !== 'speaking') {
+      if (msg.state === 'thinking' && msg.long) longWork = true;
       setState(msg.state);
     }
   };
@@ -657,6 +664,9 @@ if (new URLSearchParams(location.search).get('autostart') === '1') start();
 
 const clock = new THREE.Clock();
 const thought = new ThoughtBubble();
+/** How long an unannounced wait runs before the character starts to look as if it is thinking. */
+const PONDER_AFTER_SECONDS = 2.5;
+let busySince = 0;
 const headAt = new THREE.Vector3();
 scene.add(thought.sprite);
 renderer.setAnimationLoop(() => {
@@ -671,7 +681,13 @@ renderer.setAnimationLoop(() => {
   if (avatar) {
     // mouthWeights() also refreshes speaker.level, which the face reads.
     avatar.setLayer('speech', speaker.mouthWeights());
-    avatar.setLayer('face', face.update(clock.elapsedTime, dt, speaker.playing, speaker.level, state === 'thinking'));
+    // The face thinks at once: a raised brow and a look up suit even a quick reply. The hand to the chin
+    // and the bubble wait until the thinking is known or seen to be long; on a quick reply they would be
+    // a one-second flicker of a pose, there and gone.
+    const busy = state === 'thinking' && !speaker.playing;
+    if (!busy) busySince = clock.elapsedTime;
+    const pondering = busy && (longWork || clock.elapsedTime - busySince > PONDER_AFTER_SECONDS);
+    avatar.setLayer('face', face.update(clock.elapsedTime, dt, speaker.playing, speaker.level, busy));
     avatar.setHeadMotion(face.headEnergy, face.headNod, face.headYaw);
     if (walker) {
       walker.update(dt, walkSpeed * T.walk_speed_scale);
@@ -691,9 +707,9 @@ renderer.setAnimationLoop(() => {
       key.position.copy(avatar.root.position).add(KEY_OFFSET);
       key.target.position.copy(avatar.root.position).add(AIM);
     }
-    avatar.body.setThinking(state === 'thinking' && !speaker.playing);
+    avatar.body.setThinking(pondering, true);
     avatar.update(clock.elapsedTime, dt);
-    thought.update(clock.elapsedTime, dt, state === 'thinking' && !speaker.playing, avatar.headPosition(headAt), avatar.height);
+    thought.update(clock.elapsedTime, dt, pondering, true, avatar.headPosition(headAt), avatar.height);
     updateCamera(dt);
   }
   stage.update(clock.elapsedTime, dt, renderer.domElement.height);
