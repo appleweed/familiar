@@ -87,7 +87,7 @@ export class Avatar {
   private readonly layers = new Map<string, Map<string, number>>();
   private readonly written = new Set<string>();
 
-  private readonly body: Body;
+  readonly body: Body;
   private readonly head: THREE.Object3D | undefined;
   private readonly headRest = new THREE.Quaternion();
   private readonly swayTarget: THREE.Object3D;
@@ -433,9 +433,9 @@ export class Avatar {
     // Faster wobble that only appears while talking.
     const talk = 0.028 * this.headEnergy;
     this.swayEuler.set(
-      a * 0.6 * Math.sin(time * 0.71) + a * 0.3 * Math.sin(time * 1.93) + talk * Math.sin(time * 3.1) + 0.06 * this.headNod,
+      a * 0.6 * Math.sin(time * 0.71) + a * 0.3 * Math.sin(time * 1.93) + talk * Math.sin(time * 3.1) + 0.06 * this.headNod + this.body.headPitch,
       a * Math.sin(time * 0.43) + a * 0.4 * Math.sin(time * 1.17) + talk * Math.sin(time * 2.3) + this.headYaw,
-      a * 0.4 * Math.sin(time * 0.59),
+      a * 0.4 * Math.sin(time * 0.59) + this.body.headTilt,
     );
     this.swayQuat.setFromEuler(this.swayEuler);
     this.swayTarget.quaternion.copy(this.swayRest).multiply(this.swayQuat);

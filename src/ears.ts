@@ -34,6 +34,8 @@ export interface EarsHandlers {
   onMic(status: MicStatus): void;
   /** Speech from someone other than the person being listened to was left out. */
   onIgnored?(text: string): void;
+  /** True when a camera shows the person's mouth has stayed shut: speech just heard was not theirs. */
+  lipsStill?(): boolean;
 }
 
 /** What the page needs from a recogniser; both implementations provide it. */

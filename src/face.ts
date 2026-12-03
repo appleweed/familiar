@@ -32,9 +32,14 @@ export class Face {
   private overrides: Partial<Record<Expression, Weights>> = {};
 
   /** Per-character replacements for the default presets (see rigs.ts). */
-  setOverrides(overrides: Partial<Record<Expression, Weights>> | undefined): void {
+  setOverrides(overrides: Partial<Record<Expression, Weights>> | undefined, opensMouth: string[] = []): void {
     this.overrides = overrides ?? {};
+    this.opensMouth = new Set(opensMouth);
   }
+
+  /** Expression shapes that hold the mouth open, and how much of them is let through while talking. */
+  private opensMouth = new Set<string>();
+  private static readonly OPEN_WHILE_TALKING = 0.35;
 
   private expression: Expression = 'neutral';
   private readonly held = new Map<string, number>();
@@ -59,6 +64,17 @@ export class Face {
   private lookRequest: 'left' | 'right' | null = null;
   private nextGlance = 0;
   private yaw = 0;
+
+  // The person in front of the screen, when a camera can see them.
+  private viewer = { x: 0, y: 0, smile: 0 };
+  private viewerX = 0;
+  private viewerY = 0;
+  private warmth = 0;
+
+  /** Where the person's head is (-1..1, right and up positive, as they see the screen) and how much they smile. */
+  setViewer(x: number, y: number, smile: number): void {
+    this.viewer = { x, y, smile };
+  }
 
   /** Turn to a panel on the viewer's left or right for a moment, as it opens. */
   lookToward(side: 'left' | 'right'): void {
@@ -103,7 +119,8 @@ export class Face {
     const k = ease(dt, 6);
     for (const name of new Set([...this.held.keys(), ...Object.keys(preset)])) {
       const current = this.held.get(name) ?? 0;
-      const next = current + ((preset[name] ?? 0) - current) * k;
+      const want = (preset[name] ?? 0) * (speaking && this.opensMouth.has(name) ? Face.OPEN_WHILE_TALKING : 1);
+      const next = current + (want - current) * k;
       if (next < 0.001 && !(name in preset)) this.held.delete(name);
       else this.held.set(name, next);
     }
@@ -128,7 +145,11 @@ export class Face {
       this.nextGlance = time + 4 + Math.random() * 5;
     }
     const looking = time < this.lookUntil;
-    this.yaw += ((looking ? this.lookSide * 0.42 : 0) - this.yaw) * ease(dt, looking ? 7 : 4);
+    // Follow the person as they move: mostly with the eyes, a little with the head.
+    this.viewerX += (this.viewer.x - this.viewerX) * ease(dt, 5);
+    this.viewerY += (this.viewer.y - this.viewerY) * ease(dt, 5);
+    this.warmth += (this.viewer.smile - this.warmth) * ease(dt, 3);
+    this.yaw += ((looking ? this.lookSide * 0.42 : this.viewerX * 0.16) - this.yaw) * ease(dt, looking ? 7 : 4);
 
     // Eye darts: quick small glances, returning to the viewer most of the time.
     if (looking) {
@@ -138,8 +159,8 @@ export class Face {
       this.nextDart = this.lookUntil;
     } else if (time >= this.nextDart) {
       const away = Math.random() < (thinking ? 0.2 : 0.4);
-      this.gazeTargetX = away ? (Math.random() * 2 - 1) * 0.22 : 0;
-      this.gazeTargetY = away ? (Math.random() * 2 - 1) * 0.12 : 0;
+      this.gazeTargetX = away ? (Math.random() * 2 - 1) * 0.22 : this.viewerX * 0.3;
+      this.gazeTargetY = away ? (Math.random() * 2 - 1) * 0.12 : this.viewerY * 0.18;
       this.nextDart = time + (away ? 0.4 + Math.random() * 0.8 : 1.2 + Math.random() * 2.5);
     }
     const g = ease(dt, 22);
@@ -160,6 +181,11 @@ export class Face {
     // A little warmth while talking, so the face is not flat between stresses.
     add('mouthSmileLeft', this.energy * 0.08);
     add('mouthSmileRight', this.energy * 0.08);
+    // A smile from the person gets one back.
+    add('mouthSmileLeft', this.warmth * 0.3);
+    add('mouthSmileRight', this.warmth * 0.3);
+    add('cheekSquintLeft', this.warmth * 0.2);
+    add('cheekSquintRight', this.warmth * 0.2);
 
     // Positive x looks toward the character's left.
     add('eyeLookOutLeft', this.gazeX);

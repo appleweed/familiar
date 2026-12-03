@@ -44,6 +44,12 @@
       #mic[data-mic='paused'] { color: #ffc266; }
       #mic[data-mic='muted'] { color: #ff8a80; font-weight: 600; }
       #mute[aria-pressed='true'] { background: #b3352b; }
+      #camera { background: #3a4252; }
+      #camera[aria-pressed='true'] { background: #2f7d4a; }
+      #selfview {
+        width: 132px; border-radius: 6px; transform: scaleX(-1); background: #000;
+        outline: 2px solid #2f7d4a;
+      }
       #bar {
         position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%);
         width: min(680px, calc(100% - 24px)); display: grid; gap: 6px;
@@ -153,6 +159,8 @@
       <div id="mic" role="status" data-mic="off">Mic off</div>
       <button id="start" type="button">Start</button>
       <button id="mute" type="button" aria-pressed="false" hidden>Mute (M)</button>
+      <button id="camera" type="button" aria-pressed="false" hidden>Camera off</button>
+      <video id="selfview" muted playsinline hidden aria-label="What the camera sees"></video>
     </div>
     <div id="bar">
       <div id="caption" aria-live="polite"></div>

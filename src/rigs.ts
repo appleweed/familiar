@@ -21,6 +21,11 @@ export interface RigProfile {
   arkit: Record<string, Weights>;
   /** Replaces the default (ARKit) preset for these expressions, in the model's own shapes. */
   expressions?: Partial<Record<Expression, Weights>>;
+  /**
+   * Expression shapes that also hold the mouth open. They are eased most of the way off while
+   * the character talks, or it speaks through a mouth stuck wide open.
+   */
+  opensMouth?: string[];
 }
 
 /**
@@ -77,7 +82,7 @@ const FANTASY: RigProfile = {
   expressions: {
     // Resting face is already composed; no added smile.
     neutral: {},
-    // Smile_02, Confuse_* and Scary_01 open the mouth, so they stay partial and leave room for lip-sync.
+    // Smile_02, Confuse_* and Scary_01 open the mouth: see opensMouth below.
     happy: { Smile_01: 0.9, Smile_02: 0.3, Left_brow_up: 0.35, Right_brow_up: 0.35 },
     surprised: { Confuse_02: 0.75, Left_brow_up: 0.8, Right_brow_up: 0.8 },
     concerned: { Confuse_01: 0.9, Left_side_lip_down: 0.4, Right_side_lip_down: 0.4 },
@@ -87,6 +92,7 @@ const FANTASY: RigProfile = {
       Left_brow_up: 0.8, Right_brow_down: 0.6, Right_side_lip_up: 0.5,
     },
   },
+  opensMouth: ['Smile_02', 'Confuse_01', 'Confuse_02', 'Scary_01'],
 };
 
 const PROFILES: RigProfile[] = [FANTASY];

@@ -7,12 +7,13 @@
     "dev": "concurrently -n web,tts -c cyan,magenta \"vite\" \"tsx watch --include .env server/index.ts\"",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "postinstall": "node scripts/copy-decoders.mjs",
+    "postinstall": "node scripts/copy-decoders.mjs && node scripts/copy-vision.mjs",
     "build:app": "vite build && esbuild server/index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/index.mjs",
     "app": "npm run build:app && electron .",
     "dist": "npm run build:app && electron-builder --win dir"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "^1.2.3",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "dotenv": "^16.4.5",
     "sherpa-onnx-node": "^2.0.3",

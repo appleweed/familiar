@@ -2,11 +2,14 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { ARKIT_SHAPES, Avatar, getLoader } from './avatar';
 import { Ears, type EarsHandlers, type Listener } from './ears';
+import { Eyes } from './eyes';
 import { Locomotion } from './locomotion';
 import { Posture } from './posture';
 import { ScribeEars } from './ears-scribe';
 import { Panels, type Side } from './panels';
 import { EXPRESSIONS, Face, type Expression } from './face';
+import { GESTURES, type Gesture } from './gestures';
+import { ThoughtBubble } from './thought';
 import { Speaker } from './speech';
 import { T, applyTune, boneOffsets } from './tuning';
 import { EFFECTS, PLACES, Stage, type Effect, type Place } from './stage';
@@ -23,6 +26,8 @@ const stateEl = $('#state');
 const captionEl = $('#caption');
 const micEl = $('#mic');
 const muteBtn = $<HTMLButtonElement>('#mute');
+const cameraBtn = $<HTMLButtonElement>('#camera');
+const selfView = $<HTMLVideoElement>('#selfview');
 
 // Transparent canvas: the backdrop gradient is CSS, behind it.
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
@@ -291,7 +296,7 @@ async function loadAvatar(source: string | File): Promise<void> {
     avatar = next;
     scene.add(avatar.root);
     speaker.setRig(avatar.rig);
-    face.setOverrides(avatar.rig?.expressions);
+    face.setOverrides(avatar.rig?.expressions, avatar.rig?.opensMouth);
     const framing = avatar.framing();
     closeOffset.copy(framing.center);
     headOffset.copy(framing.center).sub(avatar.headPosition(headNow));
@@ -403,6 +408,7 @@ const earsHandlers: EarsHandlers = {
     // The microphone stays open while the avatar talks, so speech picked up then is the person cutting in.
     if (speaker.playing && openMic) speaker.stop();
     lastPartialAt = performance.now();
+    lastSpeechAt = lastPartialAt;
     caption('You', text, true);
   },
   onFinal(text) {
@@ -411,6 +417,7 @@ const earsHandlers: EarsHandlers = {
       return;
     }
     caption('You', text);
+    lastSpeechAt = performance.now();
     // quietMs: how long recognition waited after the last word before calling the phrase finished.
     const quietMs = lastPartialAt ? Math.round(performance.now() - lastPartialAt) : undefined;
     lastPartialAt = 0;
@@ -431,7 +438,57 @@ const earsHandlers: EarsHandlers = {
   onIgnored(text) {
     setStatus(`Ignored another voice: "${text.length > 60 ? `${text.slice(0, 60)}…` : text}"`);
   },
+  lipsStill: () => eyes.lipsStill(4000),
 };
+
+// ---------------------------------------------------------------------------
+// The camera: off until the person turns it on, and remembered after that.
+
+/** When the person last said anything, so a gesture is not taken as the whole answer while they are talking. */
+let lastSpeechAt = 0;
+
+const eyes: Eyes = new Eyes({
+  onEvent(text, answer) {
+    setStatus(`Camera: the person ${text}.`);
+    if (!answer) {
+      sendLink({ type: 'seen', text });
+      return;
+    }
+    // A gesture usually comes with words. Give the words a moment, and let the gesture
+    // stand as the answer only if none came.
+    const at = performance.now();
+    setTimeout(() => sendLink({ type: 'seen', text, answer: lastSpeechAt < at - 1500 }), 1400);
+  },
+  onPoint(side) {
+    face.lookToward(side);
+  },
+  onPalm() {
+    // A raised hand stops the character mid-sentence, like speaking over it.
+    if (speaker.playing) {
+      speaker.stop();
+      sendLink({ type: 'seen', text: 'raised a hand to stop you', answer: true });
+    }
+  },
+  onStatus(on, message) {
+    cameraBtn.textContent = on ? 'Camera on' : 'Camera off';
+    cameraBtn.setAttribute('aria-pressed', String(on));
+    selfView.hidden = !on;
+    selfView.srcObject = on ? (eyes.preview ?? null) : null;
+    if (on) void selfView.play().catch(() => {});
+    if (message) setStatus(message, true);
+    sendLink({ type: 'camera', on });
+  },
+});
+
+function setCamera(on: boolean): void {
+  localStorage.setItem('claudetalk.camera', on ? 'on' : 'off');
+  if (on) void eyes.start();
+  else eyes.stop();
+}
+cameraBtn.addEventListener('click', () => setCamera(!eyes.on));
+
+/** Whether the person is in front of the camera, sent when it changes. */
+let presentSent: boolean | undefined;
 
 /**
  * Whether the microphone stays open while the avatar talks, which lets the person interrupt.
@@ -465,15 +522,20 @@ const panels = new Panels($('#popups'), {
 
 // Speak requests run one at a time, in order.
 let speakChain: Promise<void> = Promise.resolve();
+let expressionFade: ReturnType<typeof setTimeout> | undefined;
 
-function handleSpeak(id: number, text: string, expression: Expression): void {
+function handleSpeak(id: number, text: string, expression: Expression, gesture?: Gesture): void {
   speakChain = speakChain.then(async () => {
     if (!started) {
       sendLink({ type: 'spoke', id, error: 'The person has not pressed Start on the avatar page.' });
       return;
     }
     setState('speaking');
+    clearTimeout(expressionFade);
     face.setExpression(expression);
+    // The feeling behind the words picks the kind of gestures that go with them.
+    avatar?.body.setMood(expression);
+    if (gesture) avatar?.body.act(gesture);
     caption('Claude', text);
     if (!openMic) ears.setEchoMuted(true);
     const result = await speaker.speakAndWait(text);
@@ -483,6 +545,12 @@ function handleSpeak(id: number, text: string, expression: Expression): void {
     }
     ears.setEchoMuted(false);
     setState('idle');
+    // An expression belongs to the sentence it came with: let it linger a moment, then relax,
+    // so a concerned look does not sit on the face through the listening and working after.
+    expressionFade = setTimeout(() => {
+      face.setExpression('neutral');
+      avatar?.body.setMood('neutral');
+    }, 2500);
     sendLink({
       type: 'spoke',
       id,
@@ -500,10 +568,12 @@ function connectLink(): void {
   ws.onopen = () => {
     if (started) sendLink({ type: 'ready' });
     sendLink({ type: 'muted', muted: userMuted });
+    sendLink({ type: 'camera', on: eyes.on });
+    presentSent = undefined;
   };
   ws.onmessage = (ev) => {
     let msg: {
-      type?: string; id?: number; text?: string; state?: AvatarState; expression?: string;
+      type?: string; id?: number; text?: string; state?: AvatarState; expression?: string; gesture?: string;
       side?: Side | 'all'; title?: string; content?: string;
     };
     try {
@@ -513,7 +583,7 @@ function connectLink(): void {
     }
     if (msg.type === 'speak' && typeof msg.id === 'number' && typeof msg.text === 'string') {
       const known = EXPRESSIONS.find((e) => e === msg.expression);
-      handleSpeak(msg.id, msg.text, known ?? guessExpression(msg.text));
+      handleSpeak(msg.id, msg.text, known ?? guessExpression(msg.text), GESTURES.find((g) => g === msg.gesture));
     } else if (msg.type === 'panel' && (msg.side === 'left' || msg.side === 'right') && typeof msg.content === 'string') {
       panels.show(msg.side, msg.title || undefined, msg.content);
     } else if (msg.type === 'panel-close') {
@@ -521,6 +591,9 @@ function connectLink(): void {
     } else if (msg.type === 'echo-test' && typeof msg.id === 'number' && typeof msg.text === 'string') {
       const { id, text } = msg;
       speakChain = speakChain.then(() => runEchoTest(id, text));
+    } else if (msg.type === 'look' && typeof msg.id === 'number') {
+      const image = eyes.snapshot();
+      sendLink({ type: 'looked', id: msg.id, image, error: image ? undefined : 'The camera is off. Only the person can turn it on, with the Camera button on the avatar page.' });
     } else if (msg.type === 'stage') {
       handleStage(msg as Record<string, unknown>);
     } else if (msg.type === 'stop') {
@@ -569,6 +642,9 @@ function start(): void {
   sendLink({ type: 'ready' });
   startBtn.hidden = true;
   muteBtn.hidden = false;
+  cameraBtn.hidden = false;
+  // Turned on before: permission is already given, so it comes back on by itself.
+  if (localStorage.getItem('claudetalk.camera') === 'on') void eyes.start();
   setState('idle');
   setStatus('Started. Run /talk in a Claude Code session to begin the conversation.');
 }
@@ -580,9 +656,18 @@ if (new URLSearchParams(location.search).get('autostart') === '1') start();
 // Render loop: mouth from the voice, the rest of the face from face.ts.
 
 const clock = new THREE.Clock();
+const thought = new ThoughtBubble();
+const headAt = new THREE.Vector3();
+scene.add(thought.sprite);
 renderer.setAnimationLoop(() => {
   const dt = clock.getDelta();
   now = clock.elapsedTime;
+  eyes.update();
+  face.setViewer(eyes.viewerX, eyes.viewerY, speaker.playing ? 0 : eyes.smile);
+  if (eyes.present !== presentSent) {
+    presentSent = eyes.present;
+    sendLink({ type: 'present', present: presentSent ?? null });
+  }
   if (avatar) {
     // mouthWeights() also refreshes speaker.level, which the face reads.
     avatar.setLayer('speech', speaker.mouthWeights());
@@ -606,7 +691,9 @@ renderer.setAnimationLoop(() => {
       key.position.copy(avatar.root.position).add(KEY_OFFSET);
       key.target.position.copy(avatar.root.position).add(AIM);
     }
+    avatar.body.setThinking(state === 'thinking' && !speaker.playing);
     avatar.update(clock.elapsedTime, dt);
+    thought.update(clock.elapsedTime, dt, state === 'thinking' && !speaker.playing, avatar.headPosition(headAt), avatar.height);
     updateCamera(dt);
   }
   stage.update(clock.elapsedTime, dt, renderer.domElement.height);
@@ -614,7 +701,7 @@ renderer.setAnimationLoop(() => {
 });
 
 // Debug handle for poking at the scene from the browser console.
-Object.assign(window, { claudetalk: { scene, camera, speaker, face, stage, walkTo, sitOn, stand: () => posture?.stand() } });
+Object.assign(window, { claudetalk: { scene, camera, speaker, face, stage, eyes, thought, avatar: () => avatar, walkTo, sitOn, stand: () => posture?.stand() } });
 
 resize();
 setState('idle');

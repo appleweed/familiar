@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
+import { GESTURES } from '../src/gestures.js';
 import { AssetError, generateSound, registerAsset } from './assets.js';
 import { AvatarUnavailable, type Hub } from './hub.js';
 import { describeTuning, setTuning } from './tuning.js';
@@ -50,11 +51,45 @@ const withPanelNote = (hub: Hub, message: string) => {
   );
 };
 
+/**
+ * What the person said and what the camera saw them do, as one account in the order it
+ * happened, placed around the avatar's own speech. With nothing seen it is just their words.
+ */
+const heardOrSeen = (hub: Hub, reply: string | null, seconds: number, interrupted = false) => {
+  const { events, spokeFrom, spokeUntil } = hub.takeEvents();
+  const cut = interrupted ? 'The person interrupted you before you finished' : '';
+  if (!events.some((e) => e.kind === 'seen')) {
+    if (interrupted) return reply ? `${cut} and said: "${reply}"` : `${cut}, but nothing clear was heard. Ask what they wanted.`;
+    return reply ? `The person said: "${reply}"` : silence(hub, seconds);
+  }
+  // The words are in the queue too; if they somehow are not, they go last.
+  if (reply && !events.some((e) => e.kind === 'said')) events.push({ kind: 'said', text: reply, at: Date.now() });
+  const when = (at: number) =>
+    at < spokeFrom ? 'Before you spoke, while you were busy' : at <= spokeUntil ? 'While you were speaking' : 'After you stopped speaking';
+  const lines: string[] = [];
+  let phase = '';
+  for (const e of events) {
+    const what = e.kind === 'said' ? `said: "${e.text}"` : `was seen: ${e.text}`;
+    if (when(e.at) !== phase) {
+      phase = when(e.at);
+      lines.push(`${phase}, the person ${what}`);
+    } else lines.push(`then ${what}`);
+  }
+  return (
+    (cut ? `${cut}. ` : '') +
+    'What the person said and did, in the order it happened (heard by the microphone, seen by the camera):\n' +
+    lines.map((l) => `- ${l}`).join('\n') +
+    (reply ? '' : '\nThey said nothing. A nod, a thumbs up or a pointing finger is an answer: respond to it the way you would to words.')
+  );
+};
+
 const silence = (hub: Hub, seconds: number) =>
   hub.micMuted
     ? '(The person has muted their microphone, probably to talk to someone else. Call listen to keep waiting, and ' +
       'do not speak until they unmute and say something.)'
-    : `(No one spoke for ${seconds} seconds. Call listen to keep waiting, or end the conversation if the person has left.)`;
+    : hub.present === false
+      ? `(No one spoke for ${seconds} seconds, and the camera shows nobody in front of the screen. Call listen to wait quietly for them to come back; do not speak to an empty room.)`
+      : `(No one spoke for ${seconds} seconds${hub.present ? ', though the camera shows the person is still there' : ''}. Call listen to keep waiting, or end the conversation if the person has left.)`;
 
 function buildServer(hub: Hub): McpServer {
   const server = new McpServer({ name: 'claudetalk', version: '0.1.0' });
@@ -76,7 +111,19 @@ function buildServer(hub: Hub): McpServer {
           .optional()
           .describe(
             'The look on the character\'s face while saying this (default neutral). Match it to the words and vary it ' +
-              'across the conversation, the way a person\'s face changes as they talk.',
+              'across the conversation, the way a person\'s face changes as they talk. It also sets the kind of hand ' +
+              'gestures that come with the words.',
+          ),
+        gesture: z
+          .enum(GESTURES)
+          .optional()
+          .describe(
+            'One acted gesture to open the sentence with, when the words call for it. shrug: palms up, "who knows". ' +
+              'present: an open hand offered, "here it is". excited: both fists tucked under the chin, delight. heart: ' +
+              'a hand on the chest, sincerity or "me?". whoa: both palms up toward the person, surprise or "hold on". ' +
+              'think: a finger at the cheek. wave: hello or goodbye, and the answer to a wave from the person. cheer: ' +
+              'both fists up. point: a finger toward the person. Leave it out most of the time; the character gestures ' +
+              'by itself as it talks, and a named gesture on every line stops meaning anything.',
           ),
         walk_to: z
           .string()
@@ -95,21 +142,24 @@ function buildServer(hub: Hub): McpServer {
           .describe(`How long to wait for an answer (default ${DEFAULT_WAIT_SECONDS}).`),
       },
     },
-    async ({ text: words, expression, walk_to, wait_for_reply, wait_seconds }, extra) => {
+    async ({ text: words, expression, gesture, walk_to, wait_for_reply, wait_seconds }, extra) => {
       try {
+        if (hub.hasUnheard) {
+          // The person went on talking while this reply was being prepared. Saying it now would
+          // answer half of what they said and leave the agent a turn behind, so it is not said.
+          const more = await hub.listen(0, extra.signal);
+          return text(
+            'NOT SPOKEN: the person kept talking while you were preparing that, so it was not said. ' +
+              'Reply once, to everything they have said, including this:\n' +
+              withPanelNote(hub, heardOrSeen(hub, more, 0)),
+          );
+        }
         if (walk_to) hub.stage({ op: 'walk', place: walk_to });
-        const outcome = await hub.speak(words, expression, extra.signal);
+        const outcome = await hub.speak(words, expression, extra.signal, gesture);
         if (wait_for_reply === false && !outcome.interrupted) return text('Spoken.');
         const seconds = wait_seconds ?? DEFAULT_WAIT_SECONDS;
         const reply = await hub.listen(seconds * 1000, extra.signal);
-        if (outcome.interrupted) {
-          return text(
-            reply
-              ? `The person interrupted you before you finished and said: "${reply}"`
-              : 'The person interrupted you before you finished, but nothing clear was heard. Ask them to repeat.',
-          );
-        }
-        return text(withPanelNote(hub, reply ? `The person said: "${reply}"` : silence(hub, seconds)));
+        return text(withPanelNote(hub, heardOrSeen(hub, reply, seconds, outcome.interrupted)));
       } catch (err) {
         return failure(err);
       }
@@ -538,6 +588,33 @@ function buildServer(hub: Hub): McpServer {
   );
 
   server.registerTool(
+    'look',
+    {
+      title: 'Look at the person through the camera',
+      description:
+        'Returns one picture from the camera on the avatar page, so you can see the person, what they are holding up ' +
+        'or what is around them. Use it when they ask you to look, or when seeing would clearly help; say what you ' +
+        'see in a sentence, not a list. The camera is the person\'s to switch on: if it is off this fails, and you can ' +
+        'ask them to press the Camera button. Without calling this you still get short notes of what the camera ' +
+        'noticed (a smile, a nod, a wave, a thumbs up, pointing, leaving) with what the person says.',
+      inputSchema: {},
+    },
+    async () => {
+      try {
+        const image = await hub.look();
+        return {
+          content: [
+            { type: 'image' as const, data: image, mimeType: 'image/jpeg' },
+            { type: 'text' as const, text: 'This is the camera\'s view of the person right now, not mirrored: their right hand is on the left of the picture.' },
+          ],
+        };
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
     'listen',
     {
       title: 'Listen to the person',
@@ -558,7 +635,7 @@ function buildServer(hub: Hub): McpServer {
       try {
         const seconds = wait_seconds ?? DEFAULT_WAIT_SECONDS;
         const heard = await hub.listen(seconds * 1000, extra.signal);
-        return text(withPanelNote(hub, heard ? `The person said: "${heard}"` : silence(hub, seconds)));
+        return text(withPanelNote(hub, heardOrSeen(hub, heard, seconds)));
       } catch (err) {
         return failure(err);
       }

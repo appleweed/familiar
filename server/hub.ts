@@ -29,6 +29,13 @@ export interface StageObject {
 
 export type AvatarState = 'idle' | 'listening' | 'thinking' | 'speaking';
 
+/** Something the person said (heard by the microphone) or did (seen by the camera). */
+export interface PersonEvent {
+  kind: 'said' | 'seen';
+  text: string;
+  at: number;
+}
+
 export interface SpeakOutcome {
   interrupted: boolean;
 }
@@ -91,6 +98,7 @@ export class Hub {
         let msg: {
           type?: string; text?: string; id?: number; interrupted?: boolean; error?: string; muted?: boolean;
           quietMs?: number; firstAudioMs?: number; side?: string; message?: string; partials?: number; finals?: unknown;
+          on?: boolean; present?: boolean | null; answer?: boolean; image?: string;
         };
         try {
           msg = JSON.parse(raw.toString());
@@ -110,16 +118,44 @@ export class Hub {
         } else if (msg.type === 'panel-closed' && (msg.side === 'left' || msg.side === 'right')) {
           this.panels.delete(msg.side);
           this.dismissed.push(msg.side);
+        } else if (msg.type === 'camera') {
+          this.cameraOn = Boolean(msg.on);
+          if (!this.cameraOn) this.present = null;
+        } else if (msg.type === 'present') {
+          this.present = typeof msg.present === 'boolean' ? msg.present : null;
+        } else if (msg.type === 'seen' && typeof msg.text === 'string') {
+          this.record('seen', msg.text.slice(0, 120));
+          // A clear gesture with no words is an answer in itself: stop waiting for speech.
+          if (msg.answer && this.heard.length === 0) {
+            if (this.waiter) {
+              const resolve = this.waiter;
+              this.waiter = null;
+              this.setState('thinking');
+              resolve(null);
+            } else {
+              // Made while the avatar was still talking: the listen that follows returns at once.
+              this.answeredAt = Date.now();
+            }
+          }
+        } else if (msg.type === 'looked' && typeof msg.id === 'number') {
+          const pending = this.looks.get(msg.id);
+          if (!pending) return;
+          this.looks.delete(msg.id);
+          if (msg.error || typeof msg.image !== 'string') pending.reject(new AvatarUnavailable(msg.error ?? 'The camera gave no picture.'));
+          else pending.resolve(msg.image);
         } else if (msg.type === 'muted') {
           this.micMuted = Boolean(msg.muted);
         } else if (msg.type === 'heard' && typeof msg.text === 'string' && msg.text.trim()) {
           this.turn = { heardAt: Date.now(), quietMs: msg.quietMs };
+          this.record('said', msg.text.trim());
           this.onHeard(msg.text.trim());
         } else if (msg.type === 'spoke' && typeof msg.id === 'number') {
           const pending = this.speaking.get(msg.id);
           if (!pending) return;
           this.speaking.delete(msg.id);
           this.logTiming(msg.id, msg.firstAudioMs);
+          this.spokeUntil = Date.now();
+          this.busyAfterSpeech();
           if (msg.error) pending.reject(new AvatarUnavailable(msg.error));
           else pending.resolve({ interrupted: Boolean(msg.interrupted) });
         }
@@ -130,6 +166,8 @@ export class Hub {
         this.page = null;
         this.ready = false;
         this.micMuted = false;
+        this.cameraOn = false;
+        this.present = null;
         for (const pending of this.speaking.values()) {
           pending.reject(new AvatarUnavailable('The avatar page was closed while speaking.'));
         }
@@ -140,6 +178,25 @@ export class Hub {
 
   private send(payload: object): void {
     if (this.page?.readyState === WebSocket.OPEN) this.page.send(JSON.stringify(payload));
+  }
+
+  private busyTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /**
+   * The page goes idle when the avatar stops talking. If the agent does not start listening
+   * or speaking again straight away it is off working, and the person should see that rather
+   * than think it is waiting for them. What they say meanwhile is kept for the next listen.
+   */
+  private busyAfterSpeech(): void {
+    clearTimeout(this.busyTimer);
+    this.busyTimer = setTimeout(() => {
+      if (this.waiter || this.speaking.size) return;
+      this.setState('thinking');
+      // An agent that has left for good should not look busy for ever.
+      this.busyTimer = setTimeout(() => {
+        if (!this.waiter && !this.speaking.size) this.setState('idle');
+      }, 5 * 60_000);
+    }, 700);
   }
 
   private setState(state: AvatarState): void {
@@ -258,6 +315,50 @@ export class Hub {
     });
   }
 
+  // What the page's camera makes of the person. Only words reach here; pictures only through look().
+  cameraOn = false;
+  /** Whether the person is in front of the camera; null when unknown or the camera is off. */
+  present: boolean | null = null;
+  /**
+   * Everything the person said and did, in the order it happened, until the agent collects it.
+   * One queue for both, so a nod before a sentence and a nod after it are told apart.
+   */
+  private readonly events: PersonEvent[] = [];
+  /** When the avatar last started and stopped talking, to place events around its speech. */
+  private spokeFrom = 0;
+  private spokeUntil = 0;
+
+  private record(kind: PersonEvent['kind'], text: string): void {
+    this.events.push({ kind, text, at: Date.now() });
+    if (this.events.length > 40) this.events.shift();
+  }
+  /** When a gesture that stands as an answer arrived with nobody listening yet. */
+  private answeredAt = 0;
+  private readonly looks = new Map<number, { resolve: (image: string) => void; reject: (e: Error) => void }>();
+
+  /**
+   * What the person said and did since the last call, oldest first, each handed over once.
+   * Things the camera noticed more than a minute ago are dropped as stale.
+   */
+  takeEvents(): { events: PersonEvent[]; spokeFrom: number; spokeUntil: number } {
+    const cutoff = Date.now() - 60_000;
+    const events = this.events.splice(0).filter((e) => e.kind === 'said' || e.at >= cutoff);
+    return { events, spokeFrom: this.spokeFrom, spokeUntil: this.spokeUntil };
+  }
+
+  /** One camera frame as a base64 JPEG. */
+  look(): Promise<string> {
+    this.requirePage();
+    const id = this.nextId++;
+    return new Promise<string>((resolve, reject) => {
+      this.looks.set(id, { resolve, reject });
+      setTimeout(() => {
+        if (this.looks.delete(id)) reject(new AvatarUnavailable('The camera did not answer in time.'));
+      }, 8000);
+      this.send({ type: 'look', id });
+    });
+  }
+
   /** Passes a live animation adjustment to the page, started or not. */
   tune(key: string, value: number | null): void {
     this.send({ type: 'stage', op: 'tune', key, value });
@@ -281,8 +382,12 @@ export class Hub {
   }
 
   /** Speaks through the avatar and resolves when playback ends or is interrupted. */
-  speak(text: string, expression: string | undefined, signal?: AbortSignal): Promise<SpeakOutcome> {
+  speak(text: string, expression: string | undefined, signal?: AbortSignal, gesture?: string): Promise<SpeakOutcome> {
     this.requirePage();
+    this.answeredAt = 0;
+    this.spokeFrom = Date.now();
+    clearTimeout(this.busyTimer);
+    this.spokeUntil = Number.POSITIVE_INFINITY;
     const id = this.nextId++;
     if (this.turn?.deliveredAt !== undefined && this.turn.speakAt === undefined) {
       this.turn.speakAt = Date.now();
@@ -299,8 +404,13 @@ export class Hub {
         },
         { once: true },
       );
-      this.send({ type: 'speak', id, text, expression });
+      this.send({ type: 'speak', id, text, expression, gesture });
     });
+  }
+
+  /** True when the person has said something the agent has not been given yet. */
+  get hasUnheard(): boolean {
+    return this.heard.length > 0;
   }
 
   /**
@@ -314,6 +424,12 @@ export class Hub {
       if (this.turn) this.turn.deliveredAt = Date.now();
       return Promise.resolve(this.heard.splice(0).join(' '));
     }
+    if (Date.now() - this.answeredAt < 4000) {
+      this.answeredAt = 0;
+      this.setState('thinking');
+      return Promise.resolve(null);
+    }
+    clearTimeout(this.busyTimer);
     this.setState('listening');
     return new Promise<string | null>((resolve) => {
       const done = (text: string | null) => {

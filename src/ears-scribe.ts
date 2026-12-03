@@ -307,8 +307,10 @@ export class ScribeEars implements Listener {
   private deliver(text: string, words: Word[]): void {
     const labels = words.map((w) => w.speaker_id).filter((id): id is string => Boolean(id));
     if (!labels.length) {
-      // Nobody identified: better to hear it than to lose it.
-      this.finish(text);
+      // Nobody identified, usually because the phrase was too short for a voice print.
+      // Better to hear it than to lose it, unless the camera shows the person's lips never moved.
+      if (this.focus && this.handlers.lipsStill?.()) this.handlers.onIgnored?.(text);
+      else this.finish(text);
       return;
     }
     if (!this.focus) {
