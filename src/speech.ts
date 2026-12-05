@@ -67,6 +67,16 @@ export class Speaker {
     this.voiceQuery = Speaker.query(provider, voice);
   }
 
+  /** Says one line in another voice, then goes back: for trying a voice before choosing it. */
+  sample(provider: string, voice: string, text: string): Promise<SpeakResult> {
+    const keep = this.voiceQuery;
+    this.voiceQuery = Speaker.query(provider, voice);
+    // The voice is read as the line is started, so it can be put back straight away.
+    const said = this.speak(text);
+    this.voiceQuery = keep;
+    return said;
+  }
+
   /** Mouth shapes come out in this rig's own shape names; undefined means ARKit. */
   setRig(rig: RigProfile | undefined): void {
     this.rig = rig;

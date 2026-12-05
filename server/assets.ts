@@ -2,6 +2,7 @@
 // made with whatever tools it has (Blender, a 3D generator, an image model).
 // The agent names a file on this machine; the page fetches it from here.
 // Only files the agent has registered are served, and only these types.
+import { elevenKey } from './settings.js';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -56,8 +57,8 @@ const SFX_DIR = resolve('.cache', 'sfx');
  * The same description and length is generated once and reused afterwards.
  */
 export async function generateSound(prompt: string, seconds: number | undefined): Promise<string> {
-  const key = process.env.ELEVENLABS_API_KEY ?? '';
-  if (!key) throw new AssetError('ELEVENLABS_API_KEY is not set, so sounds cannot be generated. Pass a file instead.');
+  const key = elevenKey();
+  if (!key) throw new AssetError('No ElevenLabs key is set (add one in Settings), so sounds cannot be generated. Pass a file instead.');
   const name = createHash('sha1').update(`${prompt}|${seconds ?? 'auto'}`).digest('hex').slice(0, 16) + '.mp3';
   const path = join(SFX_DIR, name);
   if (existsSync(path)) return path;

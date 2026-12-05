@@ -1,20 +1,25 @@
 {
-  "name": "claudetalk",
+  "name": "familiar",
   "private": true,
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "concurrently -n web,tts -c cyan,magenta \"vite\" \"tsx watch --include .env server/index.ts\"",
+    "dev": "concurrently -n web,tts -c cyan,magenta \"vite\" \"node --watch --import tsx server/index.ts\"",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "postinstall": "node scripts/copy-decoders.mjs && node scripts/copy-vision.mjs",
-    "build:app": "vite build && esbuild server/index.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-server/index.mjs",
+    "build:app": "node scripts/build-app.mjs",
     "app": "npm run build:app && electron .",
-    "dist": "npm run build:app && electron-builder --win dir"
+    "dist": "node scripts/build-app.mjs && electron-builder --win dir",
+    "dist:official": "node scripts/build-app.mjs --official && electron-builder --win dir",
+    "dist:public": "node scripts/build-app.mjs --public && electron-builder --win dir -c.directories.output=release-public",
+    "check:public": "node scripts/check-public.mjs",
+    "hooks": "node scripts/install-hooks.mjs"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.2.3",
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@modelcontextprotocol/server": "^2.4.0",
     "dotenv": "^16.4.5",
     "sherpa-onnx-node": "^2.0.3",
     "three": "^0.170.0",
@@ -35,17 +40,19 @@
   },
   "main": "electron/main.mjs",
   "description": "Talk with a coding agent through an animated character",
-  "author": "ClaudeTalk",
+  "author": "Familiar",
   "build": {
-    "appId": "app.claudetalk.desktop",
-    "productName": "ClaudeTalk",
+    "appId": "app.familiar.desktop",
+    "productName": "Familiar",
     "directories": {
       "output": "release"
     },
     "files": [
       "dist/**",
       "dist-server/**",
+      "dist-private/**",
       "electron/**",
+      "skills/**",
       "package.json"
     ],
     "asar": false,
@@ -54,7 +61,8 @@
       "target": [
         "dir"
       ],
-      "signAndEditExecutable": false
+      "signAndEditExecutable": true,
+      "icon": "build/icon.ico"
     },
     "extraResources": [
       {
@@ -68,6 +76,11 @@
           "!**/*.part"
         ]
       }
-    ]
+    ],
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false
+    }
   }
 }

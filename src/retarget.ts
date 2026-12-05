@@ -10,6 +10,32 @@ import * as THREE from 'three';
 
 export const boneKey = (name: string) => name.replace(/^mixamorig:?/i, '').toLowerCase();
 
+/** Bone names used by clips from other skeleton families (the Unreal-style one), as this project's keys. */
+const OTHER_NAMES: Record<string, string> = {
+  pelvis: 'hips', spine_01: 'spine', spine_02: 'spine1', spine_03: 'spine2', neck_01: 'neck', head: 'head', head_leaf: 'headtop_end',
+};
+for (const [side, word] of [['l', 'left'], ['r', 'right']] as const) {
+  const limbs = { clavicle: 'shoulder', upperarm: 'arm', lowerarm: 'forearm', hand: 'hand', thigh: 'upleg', calf: 'leg', foot: 'foot', ball: 'toebase', ball_leaf: 'toe_end' };
+  for (const [theirs, ours] of Object.entries(limbs)) OTHER_NAMES[`${theirs}_${side}`] = `${word}${ours}`;
+  for (const finger of ['thumb', 'index', 'middle', 'ring', 'pinky']) {
+    for (let i = 1; i <= 4; i++) OTHER_NAMES[`${finger}_0${i}${i === 4 ? '_leaf' : ''}_${side}`] = `${word}hand${finger}${i}`;
+  }
+}
+/** The key for a bone in a clip, whichever family its skeleton is from. */
+const sourceKey = (name: string): string => {
+  const key = boneKey(name);
+  return OTHER_NAMES[key] ?? key;
+};
+
+/** The child a bone points at, for bones with several: the one that carries on the limb. */
+const ALONG: Record<string, string> = { lefthand: 'lefthandmiddle1', righthand: 'righthandmiddle1' };
+/**
+ * Bones whose direction is not compared between skeletons. The trunk and neck: how a spine is cut
+ * into bones is a rigger's choice, and the head is posed from the neck by other code, so a neck
+ * turned to match would tip the head. Also bones that end in a marker placed by taste.
+ */
+const NO_AIM = /^(hips|spine\d?|neck|head|.*toebase|.*hand(thumb|index|middle|ring|pinky)3)$/;
+
 export interface TargetRest {
   /** Every node's local and world rotation in the T-pose, with the model unrotated at the origin. */
   local: Map<THREE.Object3D, THREE.Quaternion>;
@@ -62,8 +88,28 @@ export function retargetClip(
   const sources = new Map<string, { node: THREE.Object3D; restWorldInv: THREE.Quaternion }>();
   sourceRoot.traverse((node) => {
     if (!(node as THREE.Bone).isBone) return;
-    sources.set(boneKey(node.name), { node, restWorldInv: node.getWorldQuaternion(new THREE.Quaternion()).invert() });
+    sources.set(sourceKey(node.name), { node, restWorldInv: node.getWorldQuaternion(new THREE.Quaternion()).invert() });
   });
+  // Skeletons rest differently (arms straight out on one, lowered on another). For each bone, find
+  // the turn between the two rest directions, so that the limb ends up pointing where the clip's
+  // limb points and not merely turned by the same amount from a different start.
+  const aim = new Map<THREE.Object3D, THREE.Quaternion>();
+  const targetByKey = new Map<string, THREE.Object3D>();
+  targetRoot.traverse((node) => {
+    if ((node as THREE.Bone).isBone) targetByKey.set(boneKey(node.name), node);
+  });
+  for (const [key, source] of sources) {
+    const target = targetByKey.get(key);
+    if (!target || NO_AIM.test(key)) continue;
+    const kids = target.children.filter((c) => (c as THREE.Bone).isBone && sources.has(boneKey(c.name)));
+    const next = ALONG[key] ? kids.find((c) => boneKey(c.name) === ALONG[key]) : kids.length === 1 ? kids[0] : undefined;
+    const theirs = next && sources.get(boneKey(next.name))?.node;
+    if (!next || !theirs) continue;
+    const from = next.position.clone().normalize().applyQuaternion(rest.world.get(target)!);
+    const to = theirs.getWorldPosition(new THREE.Vector3()).sub(source.node.getWorldPosition(new THREE.Vector3())).normalize();
+    if (from.lengthSq() < 0.5 || to.lengthSq() < 0.5) continue;
+    aim.set(target, new THREE.Quaternion().setFromUnitVectors(from, to));
+  }
 
   // Target bones, parents before children, each paired with its source if there is one.
   const bones: Array<{ node: THREE.Object3D; source?: { node: THREE.Object3D; restWorldInv: THREE.Quaternion }; values: number[] }> = [];
@@ -74,9 +120,10 @@ export function retargetClip(
   if (!hips) throw new Error('The clip and the character share no hip bone, so the clip cannot be fitted.');
 
   // Hip travel is scaled by leg length, so a taller source does not make the character float or sink.
-  const sourceHipsRest = hips.source!.node.position.clone();
+  // Measured in the world, because the two skeletons' hips need not hang from parents that face the same way.
+  const sourceHipsRest = hips.source!.node.getWorldPosition(new THREE.Vector3());
   const targetHipsRest = hips.node.position.clone();
-  const scale = targetHipsRest.length() / Math.max(1e-6, sourceHipsRest.length());
+  const hipsParentInv = (rest.world.get(hips.node.parent!) ?? new THREE.Quaternion()).clone().invert();
   const hipValues: number[] = [];
 
   const feet = ['leftfoot', 'rightfoot'].map((k) => sources.get(k)?.node).filter((n): n is THREE.Object3D => Boolean(n));
@@ -84,6 +131,9 @@ export function retargetClip(
   const feetMid: THREE.Vector3[] = [];
   const sourceHeight = hips.source!.node.getWorldPosition(new THREE.Vector3()).y;
   const targetHeight = hips.node.getWorldPosition(new THREE.Vector3()).y;
+  // World metres to the units of the hips' parent (some models are stored a hundred times too big and scaled down).
+  const parentSize = hips.node.parent!.getWorldScale(new THREE.Vector3()).x || 1;
+  const scale = targetHeight / Math.max(1e-6, sourceHeight) / parentSize;
 
   const mixer = new THREE.AnimationMixer(sourceRoot);
   mixer.clipAction(sourceClip).play();
@@ -98,7 +148,8 @@ export function retargetClip(
   for (let f = 0; f < frames; f++) {
     const t = Math.min(sourceClip.duration, f / SAMPLE_RATE);
     times.push(t);
-    mixer.setTime(t);
+    // Just short of the end: asked for the very end, a repeating action wraps round to its first frame.
+    mixer.setTime(Math.min(t, sourceClip.duration - 1e-4));
     sourceRoot.updateWorldMatrix(true, true);
     for (const bone of bones) {
       const parent = bone.node.parent!;
@@ -107,7 +158,10 @@ export function retargetClip(
       if (!world) worldNow.set(bone.node, (world = new THREE.Quaternion()));
       if (bone.source) {
         // world = (source now) x (source rest)^-1 x (target rest)
-        bone.source.node.getWorldQuaternion(world).multiply(bone.source.restWorldInv).multiply(rest.world.get(bone.node)!);
+        bone.source.node.getWorldQuaternion(world).multiply(bone.source.restWorldInv);
+        const turn = aim.get(bone.node);
+        if (turn) world.multiply(turn);
+        world.multiply(rest.world.get(bone.node)!);
       } else {
         // A bone the clip does not know (a tail, a prop): it keeps its rest angle.
         world.copy(parentWorld).multiply(rest.local.get(bone.node)!);
@@ -115,7 +169,7 @@ export function retargetClip(
       q.copy(parentWorld).invert().multiply(world);
       bone.values.push(q.x, q.y, q.z, q.w);
     }
-    v.copy(hips.source!.node.position).sub(sourceHipsRest).multiplyScalar(scale).add(targetHipsRest);
+    hips.source!.node.getWorldPosition(v).sub(sourceHipsRest).multiplyScalar(scale).applyQuaternion(hipsParentInv).add(targetHipsRest);
     hipValues.push(v.x, v.y, v.z);
 
     hips.source!.node.getWorldPosition(hipsWorld);

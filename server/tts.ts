@@ -12,9 +12,10 @@ import { WebSocket, type WebSocketServer } from 'ws';
 import { KOKORO_DEFAULT_VOICE, loadKokoro, serveKokoro } from './tts-kokoro.js';
 
 export type TtsProvider = 'elevenlabs' | 'kokoro';
-const DEFAULT_PROVIDER: TtsProvider = process.env.TTS_PROVIDER === 'kokoro' ? 'kokoro' : 'elevenlabs';
+// Local unless the cloud voice is asked for: the app works with no account and no key.
+const DEFAULT_PROVIDER = 'kokoro' as TtsProvider;
 
-const API_KEY = process.env.ELEVENLABS_API_KEY ?? '';
+import { elevenKey } from './settings.js';
 const VOICE_ID = process.env.ELEVENLABS_VOICE_ID ?? '21m00Tcm4TlvDq8ikWAM';
 const MODEL_ID = process.env.ELEVENLABS_MODEL_ID ?? 'eleven_flash_v2_5';
 
@@ -23,7 +24,7 @@ const MODEL_ID = process.env.ELEVENLABS_MODEL_ID ?? 'eleven_flash_v2_5';
 const OUTPUT_FORMAT = 'pcm_24000';
 
 export const ttsSummary =
-  DEFAULT_PROVIDER === 'kokoro' ? `local Kokoro, voice ${KOKORO_DEFAULT_VOICE}` : `model ${MODEL_ID}, key ${API_KEY ? 'loaded' : 'MISSING'}`;
+  DEFAULT_PROVIDER === 'kokoro' ? `local Kokoro, voice ${KOKORO_DEFAULT_VOICE}` : `model ${MODEL_ID}, key ${elevenKey() ? 'loaded' : 'MISSING'}`;
 
 // Load the local model before the first sentence is asked for, so that one is not kept waiting.
 if (DEFAULT_PROVIDER === 'kokoro') loadKokoro().catch((err) => console.error('[kokoro]', err));
@@ -45,15 +46,16 @@ export function attachTts(wss: WebSocketServer): void {
       }
     };
 
-    if (!API_KEY) {
-      fail('ELEVENLABS_API_KEY is not set. Copy .env.example to .env and add your key.');
+    const key = elevenKey();
+    if (!key) {
+      fail('No ElevenLabs key is set. Add one in Settings, or choose a local voice.');
       return;
     }
 
     const url =
       `wss://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(query.get('voice') ?? VOICE_ID)}/stream-input` +
       `?model_id=${encodeURIComponent(MODEL_ID)}&output_format=${OUTPUT_FORMAT}&sync_alignment=true`;
-    const upstream = new WebSocket(url, { headers: { 'xi-api-key': API_KEY } });
+    const upstream = new WebSocket(url, { headers: { 'xi-api-key': key } });
 
     const pending: string[] = [];
     const sendUpstream = (payload: object) => {

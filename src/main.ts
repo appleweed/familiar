@@ -8,6 +8,11 @@ import { Posture } from './posture';
 import { ScribeEars } from './ears-scribe';
 import { Panels, type Side } from './panels';
 import { EXPRESSIONS, Face, type Expression } from './face';
+import { Ghost } from './ghost';
+import { GEAR, Settings } from './settings';
+import { hasSpecialAsset } from '@extras';
+import { ICONS, seenChip } from './icons';
+import { CHARACTERS, DEFAULT_CHARACTER, type Character } from './characters';
 import { GESTURES, type Gesture } from './gestures';
 import { ThoughtBubble } from './thought';
 import { Speaker } from './speech';
@@ -21,6 +26,7 @@ const canvas = $<HTMLCanvasElement>('#stage');
 const statusEl = $('#status');
 const reportEl = $('#report');
 const dropHint = $('#drop');
+const characterSelect = $('#character') as HTMLSelectElement;
 const startBtn = $<HTMLButtonElement>('#start');
 const stateEl = $('#state');
 const captionEl = $('#caption');
@@ -32,6 +38,8 @@ const selfView = $<HTMLVideoElement>('#selfview');
 // Transparent canvas: the backdrop gradient is CSS, behind it.
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
 renderer.shadowMap.enabled = true;
+// The ghost look cuts each material at a moving height.
+renderer.localClippingEnabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -204,6 +212,12 @@ function handleStage(msg: Record<string, unknown>): void {
   const url = str(msg.url);
   // Only files this app's own server hands out.
   const ours = url.startsWith('/asset/');
+  if (msg.op === 'agent') {
+    agentHere = msg.present === true;
+    ghost?.setAlive(agentHere);
+    if (started) setStatus(agentHere ? '' : WAITING);
+    return;
+  }
   if (msg.op === 'object' && ours && str(msg.name)) {
     const place = PLACES.find((p) => p === msg.place) ?? 'right';
     const f = msg.floor as Record<string, unknown> | undefined;
@@ -216,6 +230,8 @@ function handleStage(msg: Record<string, unknown>): void {
     wideUntil = 0;
   } else if (msg.op === 'ears') {
     ears.setProvider?.(str(msg.provider));
+  } else if (msg.op === 'character') {
+    if (!chooseCharacter(str(msg.id))) sendLink({ type: 'stage-problem', message: `There is no character called "${str(msg.id)}" in this copy of the app.` });
   } else if (msg.op === 'voice') {
     speaker.setVoice(str(msg.provider), str(msg.voice) || undefined);
   } else if (msg.op === 'tune') {
@@ -264,6 +280,7 @@ function showReport(name: string): void {
   const r = avatar.report;
   const lines = [
     `<strong>${escapeHtml(name)}</strong>`,
+    ...CHARACTERS.filter((c) => c.file === name && c.credit).map((c) => `<div id="credit">${escapeHtml(c.credit!)}</div>`),
     `ARKit shapes: <b class="${r.arkitMissing.length ? 'warn' : 'ok'}">${r.arkitFound.length} / ${ARKIT_SHAPES.length}</b>`,
     `Oculus visemes: ${r.oculusFound.length} / 15`,
     `Meshes with shapes: ${r.meshesWithShapes}`,
@@ -287,9 +304,26 @@ function escapeHtml(s: string): string {
   return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 }
 
+/** Whether an agent is on the other end. Until one is, the character is only a ghost. */
+let agentHere = new URLSearchParams(location.search).has('alive');
+let ghost: Ghost | undefined;
+const WAITING = 'Waiting for Claude. Run /talk in a Claude Code session.';
+
+const loadingCover = $<HTMLDivElement>('#loading');
+/** The load in progress, or the last one. The app does not start until the first has finished. */
+let loading: Promise<void> = Promise.resolve();
+
+/** Covers the page while a character loads, so nothing can be pressed before it is there. */
+function setLoading(on: boolean): void {
+  loadingCover.hidden = !on;
+  // The first load hides an empty page; later ones only dim the character being replaced.
+  if (!on) loadingCover.classList.add('again');
+}
+
 async function loadAvatar(source: string | File): Promise<void> {
   const name = typeof source === 'string' ? source.split('/').pop()! : source.name;
   setStatus(`Loading ${name}…`);
+  setLoading(true);
   try {
     const next = await Avatar.load(source, renderer);
     if (avatar) scene.remove(avatar.root);
@@ -302,25 +336,95 @@ async function loadAvatar(source: string | File): Promise<void> {
     headOffset.copy(framing.center).sub(avatar.headPosition(headNow));
     closeRadius = framing.radius;
     walker = new Locomotion(avatar.root);
+    walker.obstacles = () => stage.obstacles();
     posture = new Posture(avatar, walker);
-    posture.load(renderer, '/animations').catch((err) => console.warn('[sit]', err));
+    // A character may bring its own clips; the rest share the ones that come with the app.
+    const character = CHARACTERS.find((c) => name.endsWith(c.file));
+    const own = character?.animations;
+    const clips = own ? `/animations/${own}` : '/animations';
+    const sitting = posture.load(renderer, clips).catch((err) => console.warn('[sit]', err));
     setHome();
     updateCamera(0, true);
     // Walking needs a skeleton and a clip; a bust or an unknown rig simply stays put.
-    const walk = /(^|[^e])male/i.test(name) ? 'walk_male.glb' : 'walk_female.glb';
-    avatar
-      .loadClip('walk', `/animations/${walk}`, renderer)
+    const walk = (character?.walk ? character.walk === 'male' : /(^|[^e])male/i.test(name)) ? 'walk_male.glb' : 'walk_female.glb';
+    const walking = avatar
+      .loadClip('walk', `${clips}/${walk}`, renderer)
       .then((fitted) => {
         if (fitted.speed > 0.2) walkSpeed = fitted.speed;
       })
       .catch((err) => console.warn('[walk]', err));
     showReport(name);
-    setStatus('Press Start, then run /talk in a Claude Code session.');
+    ghost = new Ghost(avatar.root, agentHere);
+    // Ready means able to walk and sit too, not only standing there.
+    await Promise.all([sitting, walking]);
+    if (!started) setStatus('Press Start, then run /talk in a Claude Code session.');
+    else setStatus(agentHere ? '' : WAITING);
   } catch (err) {
     console.error(err);
     setStatus(`Could not load ${name}: ${err instanceof Error ? err.message : String(err)}`, true);
+  } finally {
+    setLoading(false);
   }
 }
+
+// The characters that come with the app. The choice is remembered on this computer.
+const CHARACTER_KEY = 'familiar.character';
+let available: Character[] = [];
+
+/** Switches to one of the built-in characters. Returns false for an unknown or missing one. */
+const settings = new Settings($<HTMLDialogElement>('#settings'), {
+  characters: () => available,
+  currentCharacter: () => characterSelect.value,
+  onVoice(id) {
+    if (id !== characterSelect.value) return;
+    const voice = settings.voiceFor(available.find((c) => c.id === id));
+    speaker.setVoice(voice?.provider ?? '', voice?.voice);
+  },
+  sayInVoice(choice, text) {
+    speaker.unlock();
+    speaker.stop();
+    void speaker.sample(choice.provider, choice.voice, text);
+  },
+  stopSpeaking: () => speaker.stop(),
+  onListening: () => ears.setProvider?.(''),
+});
+const settingsBtn = $<HTMLButtonElement>('#open-settings');
+settingsBtn.innerHTML = GEAR;
+settingsBtn.addEventListener('click', () => settings.open());
+
+function chooseCharacter(id: string, remember = true): boolean {
+  const character = available.find((c) => c.id === id);
+  if (!character) return false;
+  characterSelect.value = character.id;
+  if (remember) {
+    localStorage.setItem(CHARACTER_KEY, character.id);
+    settings.rememberCharacter(character.id);
+  }
+  sendLink({ type: 'character', character: character.id });
+  // Each character has its own voice (Settings can change it); one the agent sets later with set_voice still wins.
+  const voice = settings.voiceFor(character);
+  speaker.setVoice(voice?.provider ?? '', voice?.voice);
+  // Whatever the last character was doing does not carry over: the new one starts standing at home.
+  loading = loadAvatar(`/models/${character.file}`);
+  return true;
+}
+
+async function listCharacters(): Promise<void> {
+  // A character whose file is missing is left out of the list.
+  const found = await Promise.all(
+    CHARACTERS.map((c) =>
+      hasSpecialAsset(`/models/${c.file}`)
+        .then((special) => special || fetch(`/models/${c.file}`, { method: 'HEAD' }).then((r) => r.ok && !(r.headers.get('content-type') ?? '').includes('text/html')))
+        .catch(() => false),
+    ),
+  );
+  available = CHARACTERS.filter((_, i) => found[i]);
+  // If the check itself failed for all of them, the question went unanswered: offer the whole list
+  // and let a missing file report itself when chosen, rather than showing nothing at all.
+  if (!available.length) available = [...CHARACTERS];
+  characterSelect.replaceChildren(...available.map((c) => new Option(c.name, c.id)));
+}
+characterSelect.addEventListener('change', () => chooseCharacter(characterSelect.value));
 
 // Drop any .glb onto the page to try it and see which shapes it has.
 window.addEventListener('dragover', (e) => {
@@ -438,22 +542,40 @@ const earsHandlers: EarsHandlers = {
       off: 'Mic off',
     }[status];
     micEl.dataset.mic = status;
+    // The button carries the same news in colour: live, held while Claude talks, or muted.
+    muteBtn.dataset.mic = status;
   },
   onIgnored(text) {
     setStatus(`Ignored another voice: "${text.length > 60 ? `${text.slice(0, 60)}…` : text}"`);
   },
   lipsStill: () => eyes.lipsStill(4000),
+  lipsMoving: () => eyes.lipsMoving(1500),
 };
 
 // ---------------------------------------------------------------------------
 // The camera: off until the person turns it on, and remembered after that.
+
+/** A chip that shows, for a moment, what the camera just picked up: proof that a gesture registered. */
+const seenEl = $('#seen');
+let seenTimer = 0;
+function showSeen(text: string): void {
+  const { label, icon } = seenChip(text);
+  seenEl.innerHTML = `${icon}<span></span>`;
+  seenEl.querySelector('span')!.textContent = label;
+  seenEl.classList.remove('on');
+  // Restart the entrance even when one chip follows another.
+  void seenEl.offsetWidth;
+  seenEl.classList.add('on');
+  clearTimeout(seenTimer);
+  seenTimer = window.setTimeout(() => seenEl.classList.remove('on'), 2600);
+}
 
 /** When the person last said anything, so a gesture is not taken as the whole answer while they are talking. */
 let lastSpeechAt = 0;
 
 const eyes: Eyes = new Eyes({
   onEvent(text, answer) {
-    setStatus(`Camera: the person ${text}.`);
+    showSeen(text);
     if (!answer) {
       sendLink({ type: 'seen', text });
       return;
@@ -472,11 +594,14 @@ const eyes: Eyes = new Eyes({
     // A raised hand stops the character mid-sentence, like speaking over it.
     if (speaker.playing) {
       speaker.stop();
+      showSeen('hold on');
       sendLink({ type: 'seen', text: 'raised a hand to stop you', answer: true });
     }
   },
   onStatus(on, message) {
-    cameraBtn.textContent = on ? 'Camera on' : 'Camera off';
+    cameraBtn.innerHTML = on ? ICONS.camera : ICONS.cameraOff;
+    cameraBtn.title = on ? 'Turn the camera off' : 'Turn the camera on';
+    cameraBtn.setAttribute('aria-label', cameraBtn.title);
     cameraBtn.setAttribute('aria-pressed', String(on));
     selfView.hidden = !on;
     selfView.srcObject = on ? (eyes.preview ?? null) : null;
@@ -487,7 +612,7 @@ const eyes: Eyes = new Eyes({
 });
 
 function setCamera(on: boolean): void {
-  localStorage.setItem('claudetalk.camera', on ? 'on' : 'off');
+  localStorage.setItem('familiar.camera', on ? 'on' : 'off');
   if (on) void eyes.start();
   else eyes.stop();
 }
@@ -575,6 +700,7 @@ function connectLink(): void {
     if (started) sendLink({ type: 'ready' });
     sendLink({ type: 'muted', muted: userMuted });
     sendLink({ type: 'camera', on: eyes.on });
+    if (characterSelect.value) sendLink({ type: 'character', character: characterSelect.value });
     presentSent = undefined;
   };
   ws.onmessage = (ev) => {
@@ -623,7 +749,9 @@ let userMuted = false;
 function setUserMuted(muted: boolean): void {
   userMuted = muted;
   ears.setUserMuted(muted);
-  muteBtn.textContent = muted ? 'Unmute (M)' : 'Mute (M)';
+  muteBtn.innerHTML = muted ? ICONS.micOff : ICONS.mic;
+  muteBtn.title = muted ? 'Unmute (M)' : 'Mute (M)';
+  muteBtn.setAttribute('aria-label', muted ? 'Unmute microphone' : 'Mute microphone');
   muteBtn.setAttribute('aria-pressed', String(muted));
   if (muted) captionEl.textContent = '';
   sendLink({ type: 'muted', muted });
@@ -651,13 +779,20 @@ function start(): void {
   muteBtn.hidden = false;
   cameraBtn.hidden = false;
   // Turned on before: permission is already given, so it comes back on by itself.
-  if (localStorage.getItem('claudetalk.camera') === 'on') void eyes.start();
+  if (localStorage.getItem('familiar.camera') === 'on') void eyes.start();
   setState('idle');
-  setStatus('Started. Run /talk in a Claude Code session to begin the conversation.');
+  setStatus(agentHere ? '' : WAITING);
 }
+muteBtn.innerHTML = ICONS.mic;
+muteBtn.title = 'Mute (M)';
+muteBtn.setAttribute('aria-label', 'Mute microphone');
+cameraBtn.innerHTML = ICONS.cameraOff;
+cameraBtn.title = 'Turn the camera on';
+cameraBtn.setAttribute('aria-label', 'Turn the camera on');
 startBtn.addEventListener('click', start);
 // The desktop app may use sound and the microphone without a click, so it starts by itself.
-if (new URLSearchParams(location.search).get('autostart') === '1') start();
+// It waits for the character: the agent is told the app is ready only once there is someone to speak through.
+const autostart = new URLSearchParams(location.search).get('autostart') === '1';
 
 // ---------------------------------------------------------------------------
 // Render loop: mouth from the voice, the rest of the face from face.ts.
@@ -672,6 +807,7 @@ scene.add(thought.sprite);
 renderer.setAnimationLoop(() => {
   const dt = clock.getDelta();
   now = clock.elapsedTime;
+  ghost?.update(now, dt);
   eyes.update();
   face.setViewer(eyes.viewerX, eyes.viewerY, speaker.playing ? 0 : eyes.smile);
   if (eyes.present !== presentSent) {
@@ -689,6 +825,7 @@ renderer.setAnimationLoop(() => {
     const pondering = busy && (longWork || clock.elapsedTime - busySince > PONDER_AFTER_SECONDS);
     avatar.setLayer('face', face.update(clock.elapsedTime, dt, speaker.playing, speaker.level, busy));
     avatar.setHeadMotion(face.headEnergy, face.headNod, face.headYaw);
+    face.setHeadDrift(avatar.headDriftYaw, avatar.headDriftPitch);
     if (walker) {
       walker.update(dt, walkSpeed * T.walk_speed_scale);
       const sitting = posture?.update(dt) ?? false;
@@ -717,10 +854,23 @@ renderer.setAnimationLoop(() => {
 });
 
 // Debug handle for poking at the scene from the browser console.
-Object.assign(window, { claudetalk: { scene, camera, speaker, face, stage, eyes, thought, avatar: () => avatar, walkTo, sitOn, stand: () => posture?.stand() } });
+Object.assign(window, { familiar: { scene, camera, speaker, face, stage, eyes, thought, avatar: () => avatar, ghost: () => ghost, walkTo, sitOn, stand: () => posture?.stand() } });
 
 resize();
 setState('idle');
 connectLink();
-const requested = new URLSearchParams(location.search).get('model') ?? 'fantasy_female.glb';
-void loadAvatar(`/models/${requested}`);
+// ?model=file.glb loads any file from /models, for trying one out; otherwise the remembered character.
+const requested = new URLSearchParams(location.search).get('model');
+void Promise.all([listCharacters(), settings.load()]).then(() => {
+  const fromFile = requested && available.find((c) => c.file === requested);
+  if (requested && !fromFile) loading = loadAvatar(`/models/${requested}`);
+  else {
+    // The one in use last time: from the app's settings, or from this browser for a page with no server behind it.
+    const wanted = fromFile ? fromFile.id : (settings.lastCharacter ?? localStorage.getItem(CHARACTER_KEY) ?? DEFAULT_CHARACTER);
+    if (!chooseCharacter(wanted, false) && !chooseCharacter(DEFAULT_CHARACTER, false) && available[0]) chooseCharacter(available[0].id, false);
+  }
+  void loading.finally(() => {
+    setLoading(false);
+    if (autostart) start();
+  });
+});

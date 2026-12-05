@@ -7,7 +7,6 @@
 //   GET  /asset/…    models, sounds and images the agent has put in the scene
 //   GET  /…          the built avatar page, when there is one (the desktop app uses this;
 //                    in development Vite serves the page and proxies the rest here)
-import 'dotenv/config';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
 import { extname, join, normalize, resolve } from 'node:path';
@@ -17,6 +16,7 @@ import { Hub } from './hub.js';
 import { handleMcp } from './mcp.js';
 import { handleSttToken, sttSummary } from './stt.js';
 import { attachLocalStt } from './stt-local.js';
+import { handleSettings } from './settings.js';
 import { attachTts, ttsSummary } from './tts.js';
 
 const PORT = Number(process.env.TTS_PORT ?? 8787);
@@ -24,7 +24,7 @@ const PAGE_URL = process.env.AVATAR_PAGE_URL ?? 'http://localhost:5173';
 
 const hub = new Hub(PAGE_URL);
 
-const STATIC_DIR = resolve(process.env.CLAUDETALK_STATIC ?? 'dist');
+const STATIC_DIR = resolve(process.env.FAMILIAR_STATIC ?? 'dist');
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css',
   '.json': 'application/json', '.wasm': 'application/wasm', '.glb': 'model/gltf-binary', '.png': 'image/png',
@@ -32,12 +32,14 @@ const MIME: Record<string, string> = {
 };
 
 /** Serves a file of the built page. Returns false when there is no such file. */
-function serveStatic(path: string, res: ServerResponse): boolean {
+function serveStatic(path: string, res: ServerResponse, headOnly = false): boolean {
   const file = join(STATIC_DIR, normalize(decodeURIComponent(path === '/' ? '/index.html' : path)));
   // Nothing outside the built page's folder.
   if (!file.startsWith(STATIC_DIR) || !existsSync(file) || !statSync(file).isFile()) return false;
   res.writeHead(200, { 'content-type': MIME[extname(file).toLowerCase()] ?? 'application/octet-stream', 'content-length': statSync(file).size });
-  createReadStream(file).pipe(res);
+  // HEAD asks only whether the file is there and how big it is.
+  if (headOnly) res.end();
+  else createReadStream(file).pipe(res);
   return true;
 }
 
@@ -55,6 +57,7 @@ const http = createServer((req, res) => {
     handleAsset(req, res, path);
     return;
   }
+  if (handleSettings(req, res, path, new URL(req.url ?? '/', 'http://localhost').searchParams)) return;
   if (path === '/stt-token' && req.method === 'GET') {
     handleSttToken(req, res).catch((err) => {
       console.error('[stt]', err);
@@ -63,7 +66,7 @@ const http = createServer((req, res) => {
     });
     return;
   }
-  if (req.method === 'GET' && serveStatic(path, res)) return;
+  if ((req.method === 'GET' || req.method === 'HEAD') && serveStatic(path, res, req.method === 'HEAD')) return;
   res.writeHead(404);
   res.end();
 });

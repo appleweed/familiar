@@ -41,6 +41,9 @@ export class Posture {
     this.ready = true;
   }
 
+  /** How far from a seat's middle to pass it, in metres. */
+  private static readonly CLEAR = 0.75;
+
   get canSit(): boolean {
     return this.ready;
   }
@@ -68,7 +71,23 @@ export class Posture {
     if (!this.ready || this.state !== 'standing') return;
     // Stand in front of the seat, facing away from it, so that sitting back lands the hips on it.
     const offset = this.seatOffset.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), turn);
-    this.walker.walkTo(x - offset.x, z - offset.z, turn);
+    const standX = x - offset.x;
+    const standZ = z - offset.z;
+    // Come at the seat from its front, not through it: from beside or behind, go round the side
+    // first, then to a spot a step in front, and only then back up to it.
+    const fx = Math.sin(turn);
+    const fz = Math.cos(turn);
+    const from = this.avatar.root.position;
+    const ahead = (from.x - x) * fx + (from.z - z) * fz;
+    const across = (from.x - x) * fz - (from.z - z) * fx;
+    const via: Array<[number, number]> = [];
+    if (ahead < 0.45) {
+      const side = across >= 0 ? 1 : -1;
+      if (ahead < 0) via.push([x + side * fz * Posture.CLEAR, z - side * fx * Posture.CLEAR]);
+      via.push([x + fx * Posture.CLEAR + side * fz * Posture.CLEAR * 0.6, z + fz * Posture.CLEAR - side * fx * Posture.CLEAR * 0.6]);
+    }
+    if (Math.abs(across) > 0.2 || ahead < 0.45) via.push([standX + fx * 0.3, standZ + fz * 0.3]);
+    this.walker.walkTo(standX, standZ, turn, via);
     this.state = 'approaching';
   }
 

@@ -8,6 +8,8 @@
 // Page -> server:  {type:"stage-problem", message} | {type:"panel-closed", side} | {type:"ready"} | {type:"muted", muted} | {type:"heard", text} | {type:"spoke", id, interrupted, error?}
 import { WebSocket, type WebSocketServer } from 'ws';
 import { tuningOverrides } from './tuning.js';
+import { CHARACTERS } from '../src/characters.js';
+import { chosenVoice } from './settings.js';
 
 export type PanelSide = 'left' | 'right';
 
@@ -51,6 +53,9 @@ interface PendingSpeak {
   reject: (err: Error) => void;
 }
 
+/** A conversation calls a tool at least every minute; this long without one means the agent has left. */
+const AGENT_GONE_AFTER_MS = 10 * 60 * 1000;
+
 export class Hub {
   private page: WebSocket | null = null;
   /** True once the person has pressed Start, which unlocks audio and the microphone. */
@@ -93,12 +98,13 @@ export class Hub {
       if (this.ears) ws.send(JSON.stringify({ type: 'stage', op: 'ears', provider: this.ears }));
       if (this.voice) ws.send(JSON.stringify({ type: 'stage', op: 'voice', ...this.voice }));
       if (this.backdrop) ws.send(JSON.stringify({ type: 'stage', op: 'backdrop', url: this.backdrop }));
+      ws.send(JSON.stringify({ type: 'stage', op: 'agent', present: this.agentPresent }));
 
       ws.on('message', (raw) => {
         let msg: {
           type?: string; text?: string; id?: number; interrupted?: boolean; error?: string; muted?: boolean;
           quietMs?: number; firstAudioMs?: number; side?: string; message?: string; partials?: number; finals?: unknown;
-          on?: boolean; present?: boolean | null; answer?: boolean; image?: string;
+          on?: boolean; present?: boolean | null; answer?: boolean; image?: string; character?: string;
         };
         try {
           msg = JSON.parse(raw.toString());
@@ -118,6 +124,8 @@ export class Hub {
         } else if (msg.type === 'panel-closed' && (msg.side === 'left' || msg.side === 'right')) {
           this.panels.delete(msg.side);
           this.dismissed.push(msg.side);
+        } else if (msg.type === 'character' && typeof msg.character === 'string') {
+          this.character = msg.character.slice(0, 40);
         } else if (msg.type === 'camera') {
           this.cameraOn = Boolean(msg.on);
           if (!this.cameraOn) this.present = null;
@@ -274,10 +282,53 @@ export class Hub {
   /** The recogniser the agent chose, if any. */
   private ears: string | null = null;
 
+  // Whether an agent is using the character. There are no sessions to watch (every request stands
+  // alone), so an agent is here from its first tool call until it has been silent for a long while.
+  private agentPresent = false;
+  private agentTimer: NodeJS.Timeout | null = null;
+
+  /** The character on screen, as the page last reported it. */
+  private character: string | null = null;
+  private roleTold = '';
+
+  /**
+   * Who the agent is playing and what the voice sounds like, so it can word and emote to suit.
+   * Given once, and again whenever the character or its voice changes; empty otherwise.
+   */
+  roleNote(): string {
+    const who = CHARACTERS.find((c) => c.id === this.character);
+    if (!who) return '';
+    const voice = chosenVoice(who.id);
+    const sound = voice ? `${voice.name ?? voice.voice}${voice.about ? ` (${voice.about})` : ''}` : (who.voice?.voice ?? '');
+    const note = `You are speaking as the character ${who.name}${sound ? `, in the voice "${sound}"` : ''}. Let that colour your wording, expressions and gestures; do not mention this note.`;
+    if (note === this.roleTold) return '';
+    this.roleTold = note;
+    return note;
+  }
+
+  /** Called for every tool call an agent makes. */
+  agentSeen(): void {
+    if (this.agentTimer) clearTimeout(this.agentTimer);
+    this.agentTimer = setTimeout(() => {
+      this.agentPresent = false;
+      this.roleTold = '';
+      this.send({ type: 'stage', op: 'agent', present: false });
+    }, AGENT_GONE_AFTER_MS);
+    if (this.agentPresent) return;
+    this.agentPresent = true;
+    this.send({ type: 'stage', op: 'agent', present: true });
+  }
+
   setEars(provider: string): void {
     this.requireOpenPage();
     this.ears = provider || null;
     this.send({ type: 'stage', op: 'ears', provider });
+  }
+
+  /** Swaps the character on screen for another of the built-in ones. */
+  setCharacter(id: string): void {
+    this.requireOpenPage();
+    this.send({ type: 'stage', op: 'character', id });
   }
 
   setVoice(provider: string, voice: string | undefined): void {

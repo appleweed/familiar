@@ -71,6 +71,11 @@ export function renderMarkdown(source: string): string {
   return out.join('');
 }
 
+/** Numbers each piece of the content, so the style sheet can bring them in one after another. */
+function stagger(body: HTMLElement): void {
+  [...body.children].forEach((child, i) => (child as HTMLElement).style.setProperty('--i', String(Math.min(i, 14))));
+}
+
 export class Panels {
   private readonly open = new Map<Side, HTMLElement>();
 
@@ -105,6 +110,7 @@ export class Panels {
         heading.textContent = title ?? '';
         existing.classList.toggle('untitled', !title);
         body.innerHTML = renderMarkdown(content);
+        stagger(body);
         body.scrollTop = 0;
         body.classList.remove('swapping');
       }, 160);
@@ -122,6 +128,7 @@ export class Panels {
       '<div class="popup-body"></div>';
     el.querySelector('.popup-title')!.textContent = title ?? '';
     el.querySelector('.popup-body')!.innerHTML = renderMarkdown(content);
+    stagger(el.querySelector<HTMLElement>('.popup-body')!);
     el.querySelector('.popup-close')!.addEventListener('click', () => this.dismiss(side));
     this.host.append(el);
     this.open.set(side, el);

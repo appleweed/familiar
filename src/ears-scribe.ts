@@ -9,6 +9,9 @@ import { T } from './tuning';
 const SAMPLE_RATE = 16000;
 /** Audio is sent in pieces of this many samples (100 ms). */
 const CHUNK = 1600;
+/** A voice other than the followed one takes over after this many phrases in a row. */
+const SWITCH_AFTER = 3;
+
 /** How long to wait for speaker labels on a finished phrase before passing it on unfiltered. */
 const LABEL_WAIT_MS = 700;
 
@@ -30,7 +33,7 @@ interface ServerMessage {
 
 /** Runs on the audio thread: hands raw samples to the page. */
 const WORKLET = `
-registerProcessor('claudetalk-tap', class extends AudioWorkletProcessor {
+registerProcessor('familiar-tap', class extends AudioWorkletProcessor {
   process(inputs) {
     const channel = inputs[0] && inputs[0][0];
     if (channel) this.port.postMessage(channel.slice(0));
@@ -64,6 +67,9 @@ export class ScribeEars implements Listener {
   private focusOn = false;
   /** The voice being followed, once one has been heard. */
   private focus: string | null = null;
+  /** How many phrases running came from one other voice while the followed one stayed silent. */
+  private passedOver = 0;
+  private passedOverVoice = '';
   /** Finished phrases waiting for their speaker labels, by segment. */
   private readonly held = new Map<number, { text: string; timer: number }>();
 
@@ -154,7 +160,7 @@ export class ScribeEars implements Listener {
       const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
       await ctx.audioWorklet.addModule(url);
       URL.revokeObjectURL(url);
-      const tap = new AudioWorkletNode(ctx, 'claudetalk-tap', { numberOfOutputs: 0 });
+      const tap = new AudioWorkletNode(ctx, 'familiar-tap', { numberOfOutputs: 0 });
       tap.port.onmessage = (ev) => this.onSamples(ev.data as Float32Array);
       ctx.createMediaStreamSource(stream).connect(tap);
       this.ctx = ctx;
@@ -313,11 +319,31 @@ export class ScribeEars implements Listener {
       else this.finish(text);
       return;
     }
+    // Whoever said most of this phrase.
+    const counts = new Map<string, number>();
+    for (const id of labels) counts.set(id, (counts.get(id) ?? 0) + 1);
+    const loudest = [...counts].sort((a, b) => b[1] - a[1])[0][0];
     if (!this.focus) {
-      // The first voice heard is the one to follow; in a mixed phrase, whoever said most.
-      const counts = new Map<string, number>();
-      for (const id of labels) counts.set(id, (counts.get(id) ?? 0) + 1);
-      this.focus = [...counts].sort((a, b) => b[1] - a[1])[0][0];
+      // The first voice heard is the one to follow, unless the camera shows the person at the
+      // screen kept their mouth shut: then it was someone else in the room, and following them
+      // would shut the real listener out.
+      if (this.handlers.lipsStill?.()) {
+        this.handlers.onIgnored?.(text);
+        return;
+      }
+      this.focus = loudest;
+    } else if (loudest !== this.focus) {
+      // Another voice. It takes over when the camera sees the person at the screen talking, or,
+      // with no camera to ask, when it has spoken several times running while the followed voice
+      // said nothing: the wrong voice was picked at the start.
+      this.passedOver = this.passedOverVoice === loudest ? this.passedOver + 1 : 1;
+      this.passedOverVoice = loudest;
+      if (this.handlers.lipsMoving?.() || (this.passedOver >= SWITCH_AFTER && !this.handlers.lipsStill?.())) {
+        this.focus = loudest;
+        this.passedOver = 0;
+      }
+    } else {
+      this.passedOver = 0;
     }
     let mine = '';
     let others = '';

@@ -177,6 +177,12 @@ export class Eyes {
     return this.there === true && now - this.seenAt < 500 && now - this.mouthMovedAt > withinMs;
   }
 
+  /** True when the face is in view and the mouth moved within the given time: the person at the screen is talking. */
+  lipsMoving(withinMs: number): boolean {
+    const now = performance.now();
+    return this.there === true && now - this.seenAt < 500 && now - this.mouthMovedAt < withinMs;
+  }
+
   /** Must come from a click the first time: the browser asks for camera permission. */
   async start(): Promise<void> {
     if (this.on || this.starting) return;

@@ -1,0 +1,88 @@
+---
+name: talk
+description: Hold a live spoken conversation with the person through Familiar, an animated on-screen character that speaks your words, listens through the microphone, and shows panels, objects and scenes. Use when the person asks to talk, to use voice, or to use Familiar or the avatar, and for the rest of that conversation.
+license: MIT
+---
+
+# Talking through Familiar
+
+Familiar is an app on the person's desktop: an animated character that says your words aloud, hears the person through their microphone, and can put things on screen beside itself. While a conversation is live, it is how the person hears you and how you hear them. They are looking at the character, not at your text output, so anything you want them to know has to be spoken or shown there.
+
+## You are still the same agent
+
+Familiar changes how you and the person talk to each other. It changes nothing about what you can do. You still have your whole harness: reading and writing code, running commands, searching, browsing, your other MCP servers and tools, subagents, memory and notes, your project instructions, your permission rules. A request that arrives by voice is the same request it would be typed, and you carry it out the same way, with the same tools and the same care.
+
+So do not behave like a voice assistant that can only chat. When the person asks you to fix a bug, fix the bug in the repository. When they ask you to remember something, save it wherever you normally save things. When they ask a question that needs research, do the research. Familiar is the mouth, ears and stage; the work happens in your session as it always does, and its results stay there (files changed, commits made, notes saved) exactly as if the person had typed.
+
+What does change is the reporting. The person hears a summary in plain speech and sees whatever you choose to show; the full detail stays in your session for when they come back to it.
+
+## The tools
+
+All of these belong to the `familiar` MCP server. Each tool's own description has the details of its arguments.
+
+Speaking and listening:
+
+- `speak` says your words aloud and, by default, waits and returns what the person said next.
+- `listen` waits for the person without speaking.
+
+Showing things:
+
+- `show_panel` opens a panel beside the character for things better seen than heard; `hide_panel` closes it.
+- `show_object`, `remove_object`, `play_effect`, `play_sound`, `stop_sound` and `set_backdrop` bring 3D models, particle effects, sounds and a scene picture into the view. Objects stand on the floor at real size by default, so several of them make a scene.
+- `set_camera` switches between the talking close-up and a wide shot of the room.
+
+Acting:
+
+- `walk_to` walks the character to a place or to an object you have shown. To walk while talking, set `walk_to` on `speak` instead: `speak` does not return until the words are finished, so a separate call cannot overlap it.
+- `sit` seats the character on an object standing on the floor, and `stand` gets it up again.
+
+Seeing:
+
+- `look` returns a picture from the camera, when the person has turned it on. The camera is theirs to switch on; do not ask them to. Without calling `look` you still receive short notes of what the camera noticed (a smile, a nod, a wave, a thumbs up, pointing, the person leaving) alongside what they say. React to those the way a person would, briefly and not every time: a nod or a thumbs up is an answer, and pointing left or right means the panel or object on that side.
+
+Settings, when the person asks:
+
+- `set_character` swaps the character on screen. `set_voice` and `set_listening` switch the voice and the speech recognition between the free local models and the cloud ones.
+- `status` reports which recogniser and voices are in use, and usage where there is any. Show the numbers in a panel.
+- `tune` adjusts the animation live when the person asks for a pose or timing change. Call it with no arguments to see what can be changed.
+- `echo_test` checks whether the speakers are leaking into the microphone.
+
+## Running the conversation
+
+1. Start by calling `speak` with a short greeting.
+2. Keep the loop going. Every turn ends with a `speak` or `listen` call. If you end a turn with plain text while the conversation is live, the person hears nothing and the conversation stalls.
+3. Talk like a person on a call. One to three short sentences per `speak`. No markdown, lists, code, file paths or long numbers read out. Summarise, and offer detail if they want it.
+4. Answer fast, because the person is waiting in silence. When a transcript arrives, your very next action is a `speak` call, with nothing before it: no written text, no other tool. Say the first thing a person would say, and think further once they have heard you.
+5. Let the face and hands follow the words. Set `expression` on `speak` to match what you are saying and let it change from turn to turn; leave it out for plain statements. Now and then, when the words really call for it, add a `gesture`: wave back when the person waves, shrug when you do not know. Most lines need none.
+6. If `speak` answers NOT SPOKEN, the person kept talking while you prepared your line and it was never said. Do not repeat it as it was: answer everything they have now said in one reply.
+
+## Doing work in the middle of a conversation
+
+When the person asks for real work, or for something you need to think about:
+
+1. `speak` one short line saying what you are about to do, with `wait_for_reply` set to false.
+2. Do the work with your normal tools.
+3. `speak` the outcome in plain words, and put anything worth looking at in a panel.
+
+For long work, hand it to a background agent or task if your harness has them, and keep talking; tell the person when it finishes. If your harness cannot do that, say how long you expect to be before you go quiet.
+
+Your harness's own rules still apply. If an action needs the person's approval in the terminal or app, tell them aloud that a prompt is waiting there, since they may not be looking at it.
+
+## What to show
+
+Put things that are better seen than heard in a panel: lists, steps, numbers, comparisons, a command or a name to copy. Say what you have put up and where, talk about it rather than reading it out, and close it when the conversation moves on. Most turns need no panel.
+
+The scene tools only display things; they do not make them. Create the asset first with whatever you have (a modelling tool, an image or 3D generator, an asset library), save it to a file, then show it. Making an asset takes a while, so say so first, and prefer doing it in the background. Clear objects, sounds and the backdrop when the topic moves on.
+
+## Hearing imperfectly
+
+Transcripts come from speech recognition. If a phrase makes no sense, ask rather than guess, especially before changing anything.
+
+Speech you cannot hear clearly is still someone asking you to do something. Before an action that deletes, overwrites, pushes, sends or spends, repeat back what you understood and wait for a spoken yes.
+
+## Silence, muting and leaving
+
+- If a tool result says the person has muted their microphone, keep calling `listen` quietly until they speak again. That is not them leaving.
+- If a tool result says no one spoke, call `listen` again a couple of times, then ask once whether they are still there.
+- If a tool reports that the Familiar app is not open or not started, tell the person in your normal text output what to do, and stop.
+- When they say goodbye or ask you to stop, say a brief goodbye with `wait_for_reply` set to false. Then end with a short written summary of what was discussed and done, so it is waiting for them in the session.

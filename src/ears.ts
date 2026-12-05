@@ -36,6 +36,8 @@ export interface EarsHandlers {
   onIgnored?(text: string): void;
   /** True when a camera shows the person's mouth has stayed shut: speech just heard was not theirs. */
   lipsStill?(): boolean;
+  /** True when the camera has just seen the person's mouth moving: whoever is talking, it is probably them. */
+  lipsMoving?(): boolean;
 }
 
 /** What the page needs from a recogniser; both implementations provide it. */

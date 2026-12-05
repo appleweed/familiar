@@ -1,11 +1,16 @@
 // MCP endpoint: exposes the avatar to any agent as two tools, speak and listen.
 // Stateless: every HTTP request gets its own server and transport, and the
 // shared conversation state lives in the Hub.
+import { statusReport } from './settings.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
+import { loadSkills } from '@modelcontextprotocol/server/ext/skills/node';
+import { toNodeHandler } from '@modelcontextprotocol/node';
 import { z } from 'zod';
 import { GESTURES } from '../src/gestures.js';
+import { CHARACTERS, CHARACTER_IDS } from '../src/characters.js';
 import { AssetError, generateSound, registerAsset } from './assets.js';
 import { AvatarUnavailable, type Hub } from './hub.js';
 import { describeTuning, setTuning } from './tuning.js';
@@ -29,6 +34,14 @@ const DISPLAY_PLACE: Record<string, (typeof PLACES)[number]> = { back: 'behind-r
 // Kept under a minute so one call stays inside typical MCP tool time limits.
 const DEFAULT_WAIT_SECONDS = 45;
 const MAX_WAIT_SECONDS = 55;
+
+/** Adds who the agent is playing, the first time and whenever it changes. */
+function withRole(hub: Hub, result: string): string {
+  const note = hub.roleNote();
+  return note ? `${result}
+
+(${note})` : result;
+}
 
 const text = (value: string, isError = false) => ({
   content: [{ type: 'text' as const, text: value }],
@@ -91,8 +104,36 @@ const silence = (hub: Hub, seconds: number) =>
       ? `(No one spoke for ${seconds} seconds, and the camera shows nobody in front of the screen. Call listen to wait quietly for them to come back; do not speak to an empty room.)`
       : `(No one spoke for ${seconds} seconds${hub.present ? ', though the camera shows the person is still there' : ''}. Call listen to keep waiting, or end the conversation if the person has left.)`;
 
-function buildServer(hub: Hub): McpServer {
-  const server = new McpServer({ name: 'claudetalk', version: '0.1.0' });
+// The skill that teaches an agent to hold a conversation through the character. It is
+// served three ways from the one file: as a skill, for clients that take skills from MCP
+// servers; as the `guide` tool, for those that do not; and named in the instructions.
+const SKILLS_DIR = fileURLToPath(new URL('../skills/', import.meta.url));
+const skills = loadSkills(SKILLS_DIR, { strict: true });
+skills.catch((err) => console.error('[mcp] the skill could not be loaded:', err));
+const GUIDE = readFileSync(`${SKILLS_DIR}talk/SKILL.md`, 'utf8').replace(/^---[\s\S]*?\n---\s*/, '');
+
+const INSTRUCTIONS =
+  'Familiar is an animated character on the person\'s desktop that speaks your words aloud, listens through their ' +
+  'microphone and shows panels and objects: a voice and face for you, not a replacement for your other tools. Use it ' +
+  'when the person asks to talk, to use voice, or to use Familiar. Before the first speak call, load the `talk` skill ' +
+  'this server provides, or call the `guide` tool if your client does not offer the skill, and follow it.';
+
+async function buildServer(hub: Hub): Promise<McpServer> {
+  const server = new McpServer({ name: 'familiar', version: '0.1.0' }, { instructions: INSTRUCTIONS });
+  (await skills).attach(server);
+
+  server.registerTool(
+    'guide',
+    {
+      title: 'How to talk through Familiar',
+      description:
+        'Returns the instructions for holding a spoken conversation through the character: how to run the loop, what ' +
+        'to say and show, and how to do your normal work in the middle of it. Read it once before the first speak ' +
+        'call, unless you have already loaded this server\'s `talk` skill, which is the same text.',
+      annotations: { readOnlyHint: true },
+    },
+    async () => ({ content: [{ type: 'text', text: GUIDE }] }),
+  );
 
   server.registerTool(
     'speak',
@@ -142,12 +183,12 @@ function buildServer(hub: Hub): McpServer {
           .describe(`How long to wait for an answer (default ${DEFAULT_WAIT_SECONDS}).`),
       },
     },
-    async ({ text: words, expression, gesture, walk_to, wait_for_reply, wait_seconds }, extra) => {
+    async ({ text: words, expression, gesture, walk_to, wait_for_reply, wait_seconds }, ctx) => {
       try {
         if (hub.hasUnheard) {
           // The person went on talking while this reply was being prepared. Saying it now would
           // answer half of what they said and leave the agent a turn behind, so it is not said.
-          const more = await hub.listen(0, extra.signal);
+          const more = await hub.listen(0, ctx.mcpReq.signal);
           return text(
             'NOT SPOKEN: the person kept talking while you were preparing that, so it was not said. ' +
               'Reply once, to everything they have said, including this:\n' +
@@ -155,14 +196,14 @@ function buildServer(hub: Hub): McpServer {
           );
         }
         if (walk_to) hub.stage({ op: 'walk', place: walk_to });
-        const outcome = await hub.speak(words, expression, extra.signal, gesture);
+        const outcome = await hub.speak(words, expression, ctx.mcpReq.signal, gesture);
         if (wait_for_reply === false && !outcome.interrupted) {
           hub.working();
           return text('Spoken.');
         }
         const seconds = wait_seconds ?? DEFAULT_WAIT_SECONDS;
-        const reply = await hub.listen(seconds * 1000, extra.signal);
-        return text(withPanelNote(hub, heardOrSeen(hub, reply, seconds, outcome.interrupted)));
+        const reply = await hub.listen(seconds * 1000, ctx.mcpReq.signal);
+        return text(withRole(hub, withPanelNote(hub, heardOrSeen(hub, reply, seconds, outcome.interrupted))));
       } catch (err) {
         return failure(err);
       }
@@ -330,6 +371,27 @@ function buildServer(hub: Hub): McpServer {
   );
 
   server.registerTool(
+    'set_character',
+    {
+      title: 'Change the character',
+      description:
+        'Swaps the character on screen for another of the built-in ones: ' +
+        CHARACTERS.map((c) => `"${c.id}" (${c.name})`).join(', ') +
+        '. The new character starts standing in the middle, so anything it was sitting on or walking to is forgotten. ' +
+        'The choice is remembered for next time. Use it when the person asks for a different character or avatar.',
+      inputSchema: { character: z.enum(CHARACTER_IDS).describe('Which character.') },
+    },
+    async ({ character }) => {
+      try {
+        hub.setCharacter(character);
+        return text(`Switching to ${CHARACTERS.find((c) => c.id === character)?.name}. It takes a moment to load.`);
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
     'set_voice',
     {
       title: 'Change the voice',
@@ -360,6 +422,19 @@ function buildServer(hub: Hub): McpServer {
     },
   );
 
+
+  server.registerTool(
+    'status',
+    {
+      title: 'What the app is using, and ElevenLabs usage',
+      description:
+        'Reports which speech recognition and voices are in use right now (local or ElevenLabs), and, when an ElevenLabs ' +
+        'key is saved, the plan and how many credits have been used and are left this period. Use it when the person asks ' +
+        'about usage, cost, their plan, or which service is running. Numbers are better shown in a panel than read out.',
+      inputSchema: {},
+    },
+    async () => text(await statusReport()),
+  );
   server.registerTool(
     'set_listening',
     {
@@ -634,11 +709,11 @@ function buildServer(hub: Hub): McpServer {
           .describe(`How long to wait (default ${DEFAULT_WAIT_SECONDS}).`),
       },
     },
-    async ({ wait_seconds }, extra) => {
+    async ({ wait_seconds }, ctx) => {
       try {
         const seconds = wait_seconds ?? DEFAULT_WAIT_SECONDS;
-        const heard = await hub.listen(seconds * 1000, extra.signal);
-        return text(withPanelNote(hub, heardOrSeen(hub, heard, seconds)));
+        const heard = await hub.listen(seconds * 1000, ctx.mcpReq.signal);
+        return text(withRole(hub, withPanelNote(hub, heardOrSeen(hub, heard, seconds))));
       } catch (err) {
         return failure(err);
       }
@@ -688,12 +763,11 @@ export async function handleMcp(hub: Hub, req: IncomingMessage, res: ServerRespo
     return;
   }
 
-  const server = buildServer(hub);
-  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-  res.on('close', () => {
-    void transport.close();
-    void server.close();
-  });
-  await server.connect(transport);
-  await transport.handleRequest(req, res, body);
+  // The character comes to life when an agent first does something with it, not when a client merely lists the tools.
+  if ((body as { method?: unknown } | null)?.method === 'tools/call') hub.agentSeen();
+
+  await (serve ??= toNodeHandler(createMcpHandler(() => buildServer(hub))))(req, res, body);
 }
+
+/** Answers both the 2026 protocol, which skills need, and the older one, a fresh server per request either way. */
+let serve: ReturnType<typeof toNodeHandler> | undefined;

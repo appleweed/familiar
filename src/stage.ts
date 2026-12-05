@@ -339,6 +339,20 @@ export class Stage {
     this.handlers.onObject(spec.place);
   }
 
+  /** Everything standing on the floor, as circles to walk around. Flat things (a rug) and backdrops along the wall are left out. */
+  obstacles(): Array<{ x: number; z: number; radius: number }> {
+    const out: Array<{ x: number; z: number; radius: number }> = [];
+    for (const prop of this.props.values()) {
+      const f = prop.spec.floor;
+      if (!f || prop.leaving) continue;
+      const height = ((prop.model.userData.height as number) ?? 1) * f.scale;
+      const width = ((prop.model.userData.width as number) ?? 0.5) * f.scale;
+      if (height < 0.15 || width > 2.5) continue;
+      out.push({ x: f.x, z: f.z, radius: width / 2 });
+    }
+    return out;
+  }
+
   /** The stretch of floor the standing objects cover, for framing a shot of the whole scene. */
   floorExtent(): { minX: number; maxX: number; minZ: number; maxZ: number; top: number } | undefined {
     let out: { minX: number; maxX: number; minZ: number; maxZ: number; top: number } | undefined;

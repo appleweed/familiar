@@ -7,7 +7,7 @@
 /** Named settings and their defaults. */
 export const TUNING_DEFAULTS = {
   /** How far the forearms are raised while seated, so hands resting on the knees do not sink into them. */
-  seated_forearm_lift_degrees: 6.3,
+  seated_forearm_lift_degrees: 8.3,
   /** Multiplies the walking speed read off the walk clip. */
   walk_speed_scale: 1,
   /** Multiplies how big the arm gestures are while talking. */

@@ -2,12 +2,14 @@
 // and drives them from named layers (speech, blink, ...) plus idle motion.
 import * as THREE from 'three';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { specialAsset } from '@extras';
 import { Body } from './body';
 import { retargetClip, shiftClip, type FittedClip, type TargetRest } from './retarget';
 import { detectRig, type RigProfile } from './rigs';
+import { Springs } from './springs';
 import { T, type BoneOffset, type PoseState } from './tuning';
 
 export const ARKIT_SHAPES = [
@@ -65,6 +67,12 @@ interface Target {
 
 let sharedLoader: GLTFLoader | undefined;
 
+/** Loads a model or clip, by its address or, for one that is not served as a plain file, from its bytes. */
+async function loadGltf(loader: GLTFLoader, url: string): Promise<GLTF> {
+  const bytes = url.startsWith('/') ? await specialAsset(url) : null;
+  return bytes ? loader.parseAsync(bytes, '') : loader.loadAsync(url);
+}
+
 export function getLoader(renderer: THREE.WebGLRenderer): GLTFLoader {
   if (!sharedLoader) {
     const ktx2 = new KTX2Loader().setTranscoderPath('/decoders/basis/').detectSupport(renderer);
@@ -87,6 +95,7 @@ export class Avatar {
   private readonly layers = new Map<string, Map<string, number>>();
   private readonly written = new Set<string>();
 
+  private readonly springs: Springs;
   readonly body: Body;
   private readonly head: THREE.Object3D | undefined;
   private readonly headRest = new THREE.Quaternion();
@@ -126,7 +135,7 @@ export class Avatar {
     const loader = getLoader(renderer);
     const url = typeof source === 'string' ? source : URL.createObjectURL(source);
     try {
-      const gltf = await loader.loadAsync(url);
+      const gltf = await loadGltf(loader, url);
       return new Avatar(gltf.scene);
     } finally {
       if (typeof source !== 'string') URL.revokeObjectURL(url);
@@ -176,6 +185,8 @@ export class Avatar {
 
     // Also brings the arms down from the T-pose.
     this.body = new Body(root);
+    // After the arms are down, so hair is measured against the standing pose.
+    this.springs = new Springs(root);
 
     const procedural = new Set<THREE.Object3D>(this.body.bones);
     if (this.head) procedural.add(this.head);
@@ -219,7 +230,7 @@ export class Avatar {
    * Returns the ground speed the clip implies, in metres per second, for clips that walk.
    */
   async loadClip(name: string, url: string, renderer: THREE.WebGLRenderer, loop = true): Promise<FittedClip> {
-    const gltf = await getLoader(renderer).loadAsync(url);
+    const gltf = await loadGltf(getLoader(renderer), url);
     if (!gltf.animations.length) throw new Error(`${url} has no animation in it.`);
     const fitted = retargetClip(name, gltf.scene, gltf.animations[0], this.root, this.tpose, loop);
     this.clips.set(name, { action: this.mixer.clipAction(fitted.clip), fitted });
@@ -314,6 +325,32 @@ export class Avatar {
     }
   }
 
+  private arms: Array<{ hand: THREE.Object3D; chain: Array<{ bone: THREE.Object3D; clip: THREE.Quaternion }> }> | undefined;
+  private readonly handAt = new THREE.Vector3();
+  private readonly hipsAt = new THREE.Vector3();
+
+  /**
+   * Seated, a gesturing arm that relaxes would hang at the side as it does standing, and the
+   * hand would pass through the seat. As a hand sinks toward the seat, its arm is handed back
+   * to the seated pose, which rests it on the lap.
+   */
+  private keepHandsAboveSeat(w: number): void {
+    if (!this.hips) return;
+    this.arms ??= ['left', 'right'].map((side) => {
+      const chain = this.driven.filter((d) => new RegExp(`${side}(shoulder|arm|forearm|hand)$`, 'i').test(d.bone.name));
+      return { hand: chain.find((d) => /hand$/i.test(d.bone.name))?.bone ?? this.hips!, chain };
+    });
+    this.root.updateWorldMatrix(true, true);
+    const lap = this.hips.getWorldPosition(this.hipsAt).y + 0.02 * this.height;
+    const band = 0.1 * this.height;
+    for (const arm of this.arms) {
+      const sunk = (lap + band - arm.hand.getWorldPosition(this.handAt).y) / band;
+      if (sunk <= 0) continue;
+      const back = Math.min(1, sunk) * w;
+      for (const d of arm.chain) d.bone.quaternion.slerp(d.clip, back);
+    }
+  }
+
   /** Lets the arms gesture over a clip, for talking while seated. */
   setArmFreedom(free: boolean): void {
     this.armFreedomTarget = free ? 1 : 0;
@@ -370,6 +407,7 @@ export class Avatar {
         else d.bone.quaternion.copy(d.rest).slerp(d.clip, w);
       }
       this.hips?.position.copy(this.hipsRest).lerp(this.hipsClip, w);
+      if (this.armFreedom > 0.01 && this.activeClip?.startsWith('sit')) this.keepHandsAboveSeat(w);
       if (this.forearmLift > 0.001) {
         // A turn about the character's own side-to-side axis, bending the elbow further.
         this.liftAxis.set(1, 0, 0).applyQuaternion(this.root.quaternion);
@@ -388,6 +426,8 @@ export class Avatar {
     }
     this.applyBoneOffsets(w > 0);
     this.applyLayers(dt);
+    // Last, once every bone it hangs from has its pose for this frame.
+    this.springs.update(dt);
   }
 
   private updateBlink(time: number): void {
@@ -427,6 +467,10 @@ export class Avatar {
     this.headYaw = yaw;
   }
 
+  /** The head's drift away from the person, in radians: the eyes turn against it to hold their gaze. */
+  headDriftYaw = 0;
+  headDriftPitch = 0;
+
   private updateSway(time: number): void {
     // Sums of slow sines at unrelated rates: reads as idle drift, never loops visibly.
     const a = 0.035 * T.head_sway * (1 + this.headEnergy * 2);
@@ -437,6 +481,9 @@ export class Avatar {
       a * Math.sin(time * 0.43) + a * 0.4 * Math.sin(time * 1.17) + talk * Math.sin(time * 2.3) + this.headYaw,
       a * 0.4 * Math.sin(time * 0.59) + this.body.headTilt,
     );
+    // How far the head has drifted off the person, apart from any turn it means to make.
+    this.headDriftYaw = this.swayEuler.y - this.headYaw;
+    this.headDriftPitch = this.swayEuler.x;
     this.swayQuat.setFromEuler(this.swayEuler);
     this.swayTarget.quaternion.copy(this.swayRest).multiply(this.swayQuat);
   }

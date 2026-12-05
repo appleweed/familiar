@@ -7,7 +7,10 @@ public/decoders/
 dist-server/
 release/
 __pycache__/
-# Meshy task records hold signed download links
-assets/meshy/**/meta.json
-assets/meshy/**/create.json
 public/vision/
+# Material that is not part of the public project: its own repository. Never publish it.
+private/
+dist-private/
+release-public/
+# Holds the voice service key entered in the app
+settings.json

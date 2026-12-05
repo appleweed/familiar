@@ -10,7 +10,8 @@ const both = (name: string, w: number): Weights => ({ [`${name}Left`]: w, [`${na
 
 /** Starting values; tune per character. Mouth weights are kept low so they do not fight the lip-sync. */
 const PRESETS: Record<Expression, Weights> = {
-  neutral: { ...both('mouthSmile', 0.06) },
+  // Not blank: a resting face with no smile at all reads as stern, most of all while talking.
+  neutral: { ...both('mouthSmile', 0.2), ...both('cheekSquint', 0.06) },
   happy: { ...both('mouthSmile', 0.4), ...both('cheekSquint', 0.35), ...both('eyeSquint', 0.2), ...both('browOuterUp', 0.12) },
   surprised: { browInnerUp: 0.6, ...both('browOuterUp', 0.6), ...both('eyeWide', 0.5) },
   concerned: { browInnerUp: 0.55, ...both('browDown', 0.2), ...both('mouthFrown', 0.25), ...both('eyeSquint', 0.1) },
@@ -55,6 +56,20 @@ export class Face {
   private gazeY = 0;
   private gazeTargetX = 0;
   private gazeTargetY = 0;
+  /** True while the eyes mean to be on the person, not glancing away. */
+  private onViewer = true;
+  private holding = 1;
+  private driftYaw = 0;
+  private driftPitch = 0;
+  /** Eye-look shape needed to cancel a radian of head turn. */
+  private static readonly EYE_PER_RADIAN = 1.6;
+
+  /** How far the head has drifted off the person this frame (radians; positive yaw is the viewer's right, positive pitch is down). */
+  setHeadDrift(yaw: number, pitch: number): void {
+    // A big deliberate head move (a nod, a look up in thought) is not chased with the eyes.
+    this.driftYaw = Math.max(-0.2, Math.min(0.2, yaw));
+    this.driftPitch = Math.max(-0.2, Math.min(0.2, pitch));
+  }
   private nextDart = 1;
 
   // Attention on the information panels beside the character.
@@ -158,14 +173,21 @@ export class Face {
       this.gazeTargetY = -0.05;
       this.nextDart = this.lookUntil;
     } else if (time >= this.nextDart) {
-      const away = Math.random() < (thinking ? 0.2 : 0.4);
+      // Talking is to someone: the eyes stay on the person for longer stretches, with only the
+      // odd glance away. Listening and idling wander more.
+      const away = Math.random() < (thinking ? 0.2 : speaking ? 0.2 : 0.4);
+      this.onViewer = !away;
       this.gazeTargetX = away ? (Math.random() * 2 - 1) * 0.22 : this.viewerX * 0.3;
       this.gazeTargetY = away ? (Math.random() * 2 - 1) * 0.12 : this.viewerY * 0.18;
-      this.nextDart = time + (away ? 0.4 + Math.random() * 0.8 : 1.2 + Math.random() * 2.5);
+      this.nextDart = time + (away ? 0.4 + Math.random() * 0.8 : speaking ? 2.5 + Math.random() * 3.5 : 1.2 + Math.random() * 2.5);
     }
+    // While the eyes are on the person they turn against the head's drift, so the gaze holds
+    // as the head moves with the words.
+    const hold = !looking && this.onViewer ? 1 : 0;
+    this.holding += (hold - this.holding) * ease(dt, 8);
     const g = ease(dt, 22);
-    this.gazeX += (this.gazeTargetX - this.gazeX) * g;
-    this.gazeY += (this.gazeTargetY - this.gazeY) * g;
+    this.gazeX += (this.gazeTargetX - this.driftYaw * Face.EYE_PER_RADIAN * this.holding - this.gazeX) * g;
+    this.gazeY += (this.gazeTargetY + this.driftPitch * Face.EYE_PER_RADIAN * this.holding - this.gazeY) * g;
 
     this.out.clear();
     for (const [name, value] of this.held) this.out.set(name, value);
@@ -179,8 +201,8 @@ export class Face {
     add('eyeWideLeft', this.emphasis * 0.15);
     add('eyeWideRight', this.emphasis * 0.15);
     // A little warmth while talking, so the face is not flat between stresses.
-    add('mouthSmileLeft', this.energy * 0.08);
-    add('mouthSmileRight', this.energy * 0.08);
+    add('mouthSmileLeft', this.energy * 0.14);
+    add('mouthSmileRight', this.energy * 0.14);
     // A smile from the person gets one back.
     add('mouthSmileLeft', this.warmth * 0.3);
     add('mouthSmileRight', this.warmth * 0.3);

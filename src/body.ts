@@ -30,7 +30,7 @@ const NAMES = {
 
 type JointName = keyof typeof NAMES;
 
-/** How far each upper arm drops from the T-pose, in radians. */
+/** How far below level each upper arm hangs at rest, in radians. */
 const ARM_REST_ANGLE = 1.3;
 
 const FINGERS = ['index', 'middle', 'ring', 'pinky'];
@@ -260,9 +260,30 @@ export class Body {
     // Characters arrive in a T-pose: bring the arms down first, so every rest
     // pose recorded below already has them at the sides.
     root.updateWorldMatrix(true, true);
-    this.rotateNow(bones.get('armL'), Z, -ARM_REST_ANGLE);
-    this.rotateNow(bones.get('armR'), Z, ARM_REST_ANGLE);
+    // Not every character is modelled with its arms straight out: some arrive with them half
+    // lowered already. Each arm is turned by what is left to reach the hanging angle.
+    const droop = (arm?: THREE.Object3D, fore?: THREE.Object3D) => {
+      if (!arm || !fore) return 0;
+      const along = fore.getWorldPosition(new THREE.Vector3()).sub(arm.getWorldPosition(new THREE.Vector3()));
+      return Math.atan2(-along.y, Math.abs(along.x));
+    };
+    this.rotateNow(bones.get('armL'), Z, -(ARM_REST_ANGLE - droop(bones.get('armL'), bones.get('foreL'))));
+    this.rotateNow(bones.get('armR'), Z, ARM_REST_ANGLE - droop(bones.get('armR'), bones.get('foreR')));
     root.updateWorldMatrix(true, true);
+    // Some characters are modelled with the elbows already bent, which would leave the forearms
+    // poking forward once the arms hang. Each forearm is laid along its upper arm, so every
+    // character starts from the same straight, hanging arm and the gestures mean the same on all.
+    for (const side of ['L', 'R'] as const) {
+      const arm = bones.get(`arm${side}`);
+      const fore = bones.get(`fore${side}`);
+      const hand = bones.get(`hand${side}`);
+      if (!arm || !fore || !hand) continue;
+      const at = (b: THREE.Object3D) => b.getWorldPosition(new THREE.Vector3());
+      const upper = at(fore).sub(at(arm)).normalize();
+      const lower = at(hand).sub(at(fore)).normalize();
+      this.rotateWorld(fore, new THREE.Quaternion().setFromUnitVectors(lower, upper));
+      root.updateWorldMatrix(true, true);
+    }
 
     // Fingers are recorded flat, as modelled, and curled every frame (see HAND_SHAPES).
     // With the arms down the palms face the thighs, so curling is a turn about z.
@@ -306,6 +327,13 @@ export class Body {
     if (!bone?.parent) return;
     const parentWorld = bone.parent.getWorldQuaternion(new THREE.Quaternion());
     const turn = new THREE.Quaternion().setFromAxisAngle(axis, angle);
+    bone.quaternion.premultiply(parentWorld.clone().invert().multiply(turn).multiply(parentWorld));
+  }
+
+  /** Turns a bone by a rotation given in world space. */
+  private rotateWorld(bone: THREE.Object3D, turn: THREE.Quaternion): void {
+    if (!bone.parent) return;
+    const parentWorld = bone.parent.getWorldQuaternion(new THREE.Quaternion());
     bone.quaternion.premultiply(parentWorld.clone().invert().multiply(turn).multiply(parentWorld));
   }
 
