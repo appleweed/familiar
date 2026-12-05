@@ -29,13 +29,24 @@ declare module 'sherpa-onnx-node' {
     static createAsync(config: object): Promise<OfflineTts>;
     readonly numSpeakers: number;
     readonly sampleRate: number;
-    generateAsync(obj: { text: string; sid: number; speed: number; enableExternalBuffer?: boolean }): Promise<{ samples: Float32Array; sampleRate: number }>;
+    generateAsync(obj: {
+      text: string;
+      sid: number;
+      speed: number;
+      enableExternalBuffer?: boolean;
+      generationConfig?: GenerationConfig;
+    }): Promise<{ samples: Float32Array; sampleRate: number }>;
+  }
+  /** Extra directions for one piece of speech. Phonemes given here are spoken in place of the text. */
+  class GenerationConfig {
+    constructor(config: { sid: number; speed: number; phonemeCodepoints?: number[][] });
   }
   const sherpa: {
     Vad: typeof Vad;
     OfflineRecognizer: typeof OfflineRecognizer;
     SpeakerEmbeddingExtractor: typeof SpeakerEmbeddingExtractor;
     OfflineTts: typeof OfflineTts;
+    GenerationConfig: typeof GenerationConfig;
   };
   export default sherpa;
 }

@@ -108,6 +108,71 @@ app through a local MCP server.
 The repository includes one character, Rain. More characters will be offered
 separately.
 
+### Adding your own character
+
+A character is one `.glb` file and one line of code. To try a model before doing
+anything else, drag the `.glb` onto the app window or the dev page: it loads at
+once, and the Model panel (top left) lists the face shapes and bones it found.
+
+The model needs:
+
+- **A humanoid skeleton with Mixamo's bone names** (`Hips`, `Spine`, `LeftArm`,
+  `LeftForeArm`, and so on, with or without the `mixamorig:` prefix). The walk,
+  sit and gesture animations are retargeted onto these names. Without them the
+  character still talks, but stays put.
+- **Face blendshapes.** The 52 ARKit shapes (`jawOpen`, `mouthSmileLeft`,
+  `eyeBlinkLeft`, ...) give the full range of expression and lip movement. Oculus
+  visemes are understood too. A model with fewer shapes works with less
+  expression.
+- **Real-world scale**, in metres, standing on the ground at the origin and
+  facing +Z, as glTF exports normally are.
+- **Plain materials.** Bake film shaders to textures, and keep eyes matte: glossy
+  or transparent eye shells wash out under the app's lights.
+- Optional: hair bones named `Ponytail1`, `Ponytail2`, ... or `Strand1`, ... swing
+  on springs.
+
+To add it to your copy:
+
+1. Put the file in `public/models/`.
+2. Add a line to `CHARACTERS` in [`src/characters.ts`](src/characters.ts):
+
+   ```ts
+   { id: 'mika', name: 'Mika', file: 'mika.glb', walk: 'female', credit: '...', voice: { provider: 'kokoro', voice: 'af_heart' } },
+   ```
+
+   `walk`, `credit` and `voice` are optional. `credit` is shown with the model.
+3. Run `npm run dev` and pick it from the Character list.
+
+Getting a model into that shape is the real work. [`tools/rain/`](tools/rain/)
+holds the Blender scripts that converted Rain from a film rig, and its README
+describes the method; it is the best starting point for converting another
+rigged character.
+
+### Submitting a character to this repository
+
+Characters are welcome as pull requests. Because the file is redistributed to
+everyone who clones the project, the licence matters as much as the model:
+
+- **You must have the right to share it under an open licence**: your own work,
+  or a model published as CC0 or CC BY (or similar) that permits redistribution
+  and adaptation. Models from asset stores, Mixamo characters, game rips, and
+  likenesses of real people or existing characters cannot be accepted.
+- **AI-generated models**: say which service made it and confirm that its terms
+  let you release the result openly.
+- **Record the licence.** Add a section for your file to
+  [`public/models/LICENSE.md`](public/models/LICENSE.md) with the source, the
+  licence, the credit line it asks for, and what you changed. Put the same
+  credit line in the character's `credit` field.
+- **Keep it small.** Aim for under 10 MB, with textures no larger than 2048
+  pixels.
+- **Include how it was made** where you can: a conversion script under
+  `tools/<name>/`, or a note on the source file and steps, so the model can be
+  rebuilt.
+
+In the pull request, include a screenshot of the character in the app and
+confirm that it talks (the mouth moves), blinks, walks and sits. Then check the
+change with `npm run typecheck`.
+
 ## Credits and licences
 
 The code is under the [MIT licence](LICENSE). Assets have their own terms, each

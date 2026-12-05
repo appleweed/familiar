@@ -1,7 +1,9 @@
 // MCP endpoint: exposes the avatar to any agent as two tools, speak and listen.
 // Stateless: every HTTP request gets its own server and transport, and the
 // shared conversation state lives in the Hub.
-import { statusReport } from './settings.js';
+import { chooseLanguage, statusReport } from './settings.js';
+import { LANGUAGES, type Language } from './g2p/index.js';
+import { conversationLanguage } from './language.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -171,6 +173,10 @@ async function buildServer(hub: Hub): Promise<McpServer> {
           .max(40)
           .optional()
           .describe('Start walking somewhere as the words begin, to walk and talk at once: center, left, right, back, or an object name. A separate walk_to call can only happen before or after speech.'),
+        language: z
+          .enum(LANGUAGE_CODES)
+          .optional()
+          .describe('Only for a line in a language other than the conversation\'s (a phrase being taught, a quotation): en, es, fr or it. The whole line is read as that language, so keep it to that language. Leave out otherwise.'),
         wait_for_reply: z
           .boolean()
           .optional()
@@ -183,7 +189,7 @@ async function buildServer(hub: Hub): Promise<McpServer> {
           .describe(`How long to wait for an answer (default ${DEFAULT_WAIT_SECONDS}).`),
       },
     },
-    async ({ text: words, expression, gesture, walk_to, wait_for_reply, wait_seconds }, ctx) => {
+    async ({ text: words, expression, gesture, walk_to, language, wait_for_reply, wait_seconds }, ctx) => {
       try {
         if (hub.hasUnheard) {
           // The person went on talking while this reply was being prepared. Saying it now would
@@ -196,7 +202,7 @@ async function buildServer(hub: Hub): Promise<McpServer> {
           );
         }
         if (walk_to) hub.stage({ op: 'walk', place: walk_to });
-        const outcome = await hub.speak(words, expression, ctx.mcpReq.signal, gesture);
+        const outcome = await hub.speak(words, expression, ctx.mcpReq.signal, gesture, language);
         if (wait_for_reply === false && !outcome.interrupted) {
           hub.working();
           return text('Spoken.');
@@ -398,7 +404,8 @@ async function buildServer(hub: Hub): Promise<McpServer> {
       description:
         'Switches the voice used for everything said from now on. Two providers: "kokoro" is a free voice model ' +
         'running on this computer (voice names look like af_heart, af_bella, am_michael, bf_emma, bm_george: a for ' +
-        'American or b for British, f for female or m for male); "elevenlabs" is the cloud voice (voice is an ' +
+        'American or b for British, f for female or m for male; there are also native Spanish (ef_, em_), French (ff_) ' +
+        'and Italian (if_, im_) voices); "elevenlabs" is the cloud voice (voice is an ' +
         'ElevenLabs voice ID, or leave it out for the configured one). "default" goes back to what the app is set ' +
         'up with. The first sentence in a local voice can take a few seconds while the model loads. Call with ' +
         'provider "kokoro" and voice "list" to get the local voice names.',
@@ -424,6 +431,32 @@ async function buildServer(hub: Hub): Promise<McpServer> {
 
 
   server.registerTool(
+    'set_language',
+    {
+      title: 'Change the language of the conversation',
+      description:
+        'Sets the language the conversation is held in: en (English), es (Spanish), fr (French) or it (Italian). The local ' +
+        'voice then reads what you say as that language, and local speech recognition expects it, so switch when the ' +
+        'person asks to talk in another language or starts speaking one, and then speak it yourself. The choice is kept ' +
+        'for next time. The character keeps its own voice in every language, with a light accent. ' +
+        'The first French line takes a few seconds longer while the voice loads for French. An ElevenLabs voice follows the ' +
+        'language of the text by itself. For one line in another ' +
+        'language, use the language option of speak instead.',
+      inputSchema: { language: z.enum(LANGUAGE_CODES).describe('The language to talk in from now on.') },
+    },
+    async ({ language }) => {
+      try {
+        if (language === conversationLanguage()) return text(`The conversation is already in ${LANGUAGES[language]}.`);
+        chooseLanguage(language);
+        hub.refreshEars();
+        return text(`The conversation is now in ${LANGUAGES[language]}. Speak ${LANGUAGES[language]} from here on; listening follows within a few seconds.`);
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
     'status',
     {
       title: 'What the app is using, and ElevenLabs usage',
@@ -443,7 +476,7 @@ async function buildServer(hub: Hub): Promise<McpServer> {
         'Switches speech recognition between "local" (a free model running on this computer, no account) and ' +
         '"elevenlabs" (the cloud service). "default" goes back to what the app is set up with. Both follow one ' +
         'speaker when several people are talking. The local one takes a few seconds to load the first time, and ' +
-        'downloads its model (about half a gigabyte) the very first time.',
+        'downloads its model (about 640 MB) the very first time.',
       inputSchema: { provider: z.enum(['local', 'elevenlabs', 'default']).describe('Which recogniser.') },
     },
     async ({ provider }) => {
@@ -740,6 +773,8 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 }
 
 const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
+
+const LANGUAGE_CODES = Object.keys(LANGUAGES) as [Language, ...Language[]];
 
 export async function handleMcp(hub: Hub, req: IncomingMessage, res: ServerResponse): Promise<void> {
   // Local use only. A web page in the person's browser must not be able to drive

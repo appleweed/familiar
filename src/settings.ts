@@ -10,10 +10,18 @@ export interface VoiceChoice {
   about?: string;
 }
 
+const LANGUAGES = [
+  ['en', 'English'],
+  ['es', 'Español'],
+  ['fr', 'Français'],
+  ['it', 'Italiano'],
+];
+
 interface Summary {
   hasKey: boolean;
   keyHint: string;
   listening: 'local' | 'elevenlabs';
+  language?: string;
   voices: Record<string, VoiceChoice>;
   lastCharacter?: string;
 }
@@ -166,6 +174,9 @@ export class Settings {
         <div class="set-row"><div class="set-main"><strong>Speech recognition</strong><span>${s.listening === 'local' ? 'On this computer: free and private.' : 'ElevenLabs, in the cloud.'}</span></div>
           <div class="voice-tabs" role="tablist"><button type="button" role="tab" aria-selected="${s.listening === 'local'}" data-do="listening" data-id="local">Local</button>
           <button type="button" role="tab" aria-selected="${s.listening === 'elevenlabs'}" data-do="listening" data-id="elevenlabs" ${s.hasKey ? '' : 'disabled title="Needs an ElevenLabs key"'}>ElevenLabs</button></div></div>
+        <h3>Language</h3>
+        <div class="set-row"><div class="set-main"><strong>Conversation language</strong><span>What the local voice speaks and local recognition expects. ElevenLabs voices follow the words by themselves.</span></div>
+          <div class="voice-tabs" role="tablist">${LANGUAGES.map(([id, name]) => `<button type="button" role="tab" aria-selected="${(s.language ?? 'en') === id}" data-do="language" data-id="${id}">${name}</button>`).join('')}</div></div>
         <h3>ElevenLabs</h3>
         <p class="set-note">${keyLine}</p>
         <form class="set-key"><input id="key-input" type="password" autocomplete="off" spellcheck="false" placeholder="${s.hasKey ? 'Paste a new key to replace it' : 'Paste your API key'}" aria-label="ElevenLabs API key">
@@ -289,6 +300,15 @@ export class Settings {
       try {
         this.summary = await call<Summary>('/settings', { listening: id });
         this.render();
+        this.host.onListening();
+      } catch (err) {
+        this.say(err instanceof Error ? err.message : String(err));
+      }
+    } else if (what === 'language') {
+      try {
+        this.summary = await call<Summary>('/settings', { language: id });
+        this.render();
+        // Recognition reconnects, so the model for the new language is the one listening.
         this.host.onListening();
       } catch (err) {
         this.say(err instanceof Error ? err.message : String(err));

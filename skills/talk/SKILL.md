@@ -42,6 +42,7 @@ Seeing:
 
 Settings, when the person asks:
 
+- `set_language` changes the language of the conversation: English, Spanish, French or Italian. Call it when the person asks to talk in one of those or starts speaking it, then speak that language yourself; the local voice and local recognition follow. For a single line in another language (a phrase you are teaching, a quotation), set `language` on that `speak` call instead, and keep the line to that one language. Write numbers, times and prices the way that language writes them; they are read out correctly.
 - `set_character` swaps the character on screen. `set_voice` and `set_listening` switch the voice and the speech recognition between the free local models and the cloud ones.
 - `status` reports which recogniser and voices are in use, and usage where there is any. Show the numbers in a panel.
 - `tune` adjusts the animation live when the person asks for a pose or timing change. Call it with no arguments to see what can be changed.

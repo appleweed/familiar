@@ -4,8 +4,12 @@
 // It speaks the same protocol to the page as the ElevenLabs proxy in tts.ts:
 // {audio: base64 16-bit PCM at 24 kHz, alignment: {chars, charStartTimesMs,
 // charDurationsMs}} per piece of speech, so the page cannot tell them apart.
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
+import { type Language, phonemize } from './g2p/index.js';
+import { conversationLanguage, onConversationLanguage, speakingLanguage } from './language.js';
 import { MODEL_THREADS, modelFolder, sherpa } from './models.js';
 
 export const KOKORO_DEFAULT_VOICE = process.env.KOKORO_VOICE ?? 'af_heart';
@@ -13,7 +17,8 @@ export const KOKORO_DEFAULT_VOICE = process.env.KOKORO_VOICE ?? 'af_heart';
 /**
  * The English voices, in the model's own order: a voice is chosen by its position.
  * a/b is American or British, f/m female or male. (The model also holds voices for
- * other languages after these; they need their own pronunciation tables.)
+ * other languages after these.) These same voices speak Spanish and Italian well
+ * when given the sounds to say (see server/g2p); French needs the mixtures below.
  */
 const VOICES = [
   'af_alloy', 'af_aoede', 'af_bella', 'af_heart', 'af_jessica', 'af_kore', 'af_nicole', 'af_nova', 'af_river', 'af_sarah', 'af_sky',
@@ -21,9 +26,54 @@ const VOICES = [
   'bf_alice', 'bf_emma', 'bf_isabella', 'bf_lily', 'bm_daniel', 'bm_fable', 'bm_george', 'bm_lewis',
 ];
 
+/**
+ * Voices in the same model file that were recorded in Spanish, French and Italian, by
+ * their position in it. e, f, i is the language; f/m female or male.
+ */
+const NATIVE: Record<string, number> = { ef_dora: 28, em_alex: 29, em_santa: 30, ff_siwis: 31, if_sara: 36, im_nicola: 37 };
+
+/**
+ * English voices cannot manage French sounds (the r above all): transcribing their French
+ * back got about one word in seven wrong. Mixed with some of the model's one French voice
+ * they can (as few wrong as the French voice itself) and still sound like themselves. So
+ * French is spoken through a second copy of the voice file holding those mixtures.
+ */
+const FRENCH_VOICE = 'ff_siwis';
+/** How much of the French voice goes into the mixture. Less for male voices, to keep their pitch down. */
+const FRENCH_SHARE = { f: 0.4, m: 0.35 };
+/** One voice in the file: 510 style vectors of 256 numbers. The model takes exactly as many voices as it came with. */
+const VOICE_FLOATS = 510 * 256;
+
+/** Writes the voice file for French, once, and returns its path. */
+function frenchVoices(dir: string): string {
+  const name = 'voices-french-1.bin';
+  for (const folder of [dir, tmpdir()]) {
+    const file = join(folder, name);
+    if (existsSync(file)) return file;
+  }
+  const all = new Float32Array(readFileSync(join(dir, 'voices.bin')).buffer.slice(0));
+  const french = all.slice(NATIVE[FRENCH_VOICE] * VOICE_FLOATS, (NATIVE[FRENCH_VOICE] + 1) * VOICE_FLOATS);
+  VOICES.forEach((voice, id) => {
+    const share = FRENCH_SHARE[voice[1] === 'm' ? 'm' : 'f'];
+    const own = all.subarray(id * VOICE_FLOATS, (id + 1) * VOICE_FLOATS);
+    for (let i = 0; i < VOICE_FLOATS; i++) own[i] = share * french[i] + (1 - share) * own[i];
+  });
+  const data = Buffer.from(all.buffer);
+  try {
+    writeFileSync(join(dir, name), data);
+    return join(dir, name);
+  } catch {
+    // The app's own folder may not be writable once installed.
+    writeFileSync(join(tmpdir(), name), data);
+    return join(tmpdir(), name);
+  }
+}
+
 interface Engine {
   voices: Record<string, number>;
-  generate(text: string, options: { voice: string; speed?: number }): Promise<{ audio: Float32Array; sampling_rate: number }>;
+  generate(text: string, options: { voice: string; speed?: number; language?: Language }): Promise<{ audio: Float32Array; sampling_rate: number }>;
+  /** Loads what a language needs beyond the model itself, so its first line does not wait. */
+  prepare(language: Language): void;
 }
 
 let engine: Promise<Engine> | undefined;
@@ -33,21 +83,52 @@ export function loadKokoro(): Promise<Engine> {
   engine ??= (async () => {
     const started = Date.now();
     const dir = await modelFolder('tts-models', 'kokoro-multi-lang-v1_0', 'voices.bin', 'the local voice, about 350 MB');
-    const tts = await sherpa.OfflineTts.createAsync({
-      model: {
-        kokoro: { model: join(dir, 'model.onnx'), voices: join(dir, 'voices.bin'), tokens: join(dir, 'tokens.txt'), lexicon: join(dir, 'lexicon-us-en.txt') },
-        numThreads: MODEL_THREADS,
-        provider: 'cpu',
-      },
-      maxNumSentences: 1,
-    });
-    const voices = Object.fromEntries(VOICES.map((name, id) => [name, id]));
-    console.log(`[kokoro] ready in ${((Date.now() - started) / 1000).toFixed(1)}s (${VOICES.length} voices)`);
+    const create = (voicesFile: string) =>
+      sherpa.OfflineTts.createAsync({
+        model: {
+          kokoro: { model: join(dir, 'model.onnx'), voices: voicesFile, tokens: join(dir, 'tokens.txt'), lexicon: join(dir, 'lexicon-us-en.txt') },
+          numThreads: MODEL_THREADS,
+          provider: 'cpu',
+        },
+        maxNumSentences: 1,
+      });
+    const tts = await create(join(dir, 'voices.bin'));
+    // A second copy of the model in memory, so only loaded once French is chosen or first spoken.
+    let french: ReturnType<typeof create> | undefined;
+    const loadFrench = () => {
+      if (!french) {
+        const began = Date.now();
+        french = create(frenchVoices(dir));
+        french.then(
+          () => console.log(`[kokoro] French voices ready in ${((Date.now() - began) / 1000).toFixed(1)}s`),
+          () => {
+            french = undefined;
+          },
+        );
+      }
+      return french;
+    };
+    if (conversationLanguage() === 'fr') void loadFrench().catch(() => {});
+    const voices: Record<string, number> = { ...Object.fromEntries(VOICES.map((name, id) => [name, id])), ...NATIVE };
+    console.log(`[kokoro] ready in ${((Date.now() - started) / 1000).toFixed(1)}s (${Object.keys(voices).length} voices)`);
     return {
       voices,
-      async generate(text, { voice, speed }) {
+      prepare(language) {
+        if (language === 'fr') void loadFrench().catch((err) => console.error('[kokoro] French voices:', err));
+      },
+      async generate(text, { voice, speed, language }) {
+        let sid = voices[voice] ?? voices.af_heart;
+        let speaker = tts;
+        if (language === 'fr' && voice !== FRENCH_VOICE) {
+          if (sid < VOICES.length) speaker = await loadFrench();
+          else sid = voices[FRENCH_VOICE]; // a Spanish or Italian voice: no mixture of it exists
+        }
+        // The model reads English itself. Other languages are handed over as sounds.
+        const sounds = language && language !== 'en' ? phonemize(text, language) : '';
+        if (language && language !== 'en' && !/[a-zɑ-ʒ]/.test(sounds)) return { audio: new Float32Array(2400), sampling_rate: 24000 }; // nothing to say: a short silence
+        const generationConfig = sounds ? new sherpa.GenerationConfig({ sid, speed: speed ?? 1, phonemeCodepoints: [[...sounds].map((c) => c.codePointAt(0)!)] }) : undefined;
         // Electron does not allow buffers that live outside its own memory, so ask for a copy.
-        const out = await tts.generateAsync({ text, sid: voices[voice] ?? voices.af_heart, speed: speed ?? 1, enableExternalBuffer: false });
+        const out = await speaker.generateAsync({ text: sounds ? '' : text, sid, speed: speed ?? 1, enableExternalBuffer: false, ...(generationConfig ? { generationConfig } : {}) });
         return { audio: Float32Array.from(out.samples), sampling_rate: out.sampleRate };
       },
     };
@@ -57,6 +138,12 @@ export function loadKokoro(): Promise<Engine> {
   });
   return engine;
 }
+
+// Choosing a language gets its voices ready then, not at the first line said in it. Only when the
+// local voice is already in use: someone on a cloud voice should not pay for a model they do not use.
+onConversationLanguage((language) => {
+  void engine?.then((e) => e.prepare(language)).catch(() => {});
+});
 
 /**
  * Cuts text into pieces to synthesise one at a time. The first piece is kept
@@ -210,13 +297,15 @@ export function serveKokoro(client: WebSocket, voice: string): void {
     }
   };
 
+  // Read when the line arrives, not when its turn comes: the next line may be in another language.
+  let language: Language = 'en';
   const run = async () => {
     const tts = await loadKokoro();
     const chosen = voice in tts.voices ? voice : KOKORO_DEFAULT_VOICE;
     let offsetMs = 0;
     for (const piece of splitForSpeech(text)) {
       if (closed) return;
-      const { audio, sampling_rate } = await tts.generate(piece, { voice: chosen });
+      const { audio, sampling_rate } = await tts.generate(piece, { voice: chosen, language });
       if (closed) return;
       const durationMs = (audio.length / sampling_rate) * 1000;
       const chars = [...piece];
@@ -246,6 +335,7 @@ export function serveKokoro(client: WebSocket, voice: string): void {
     }
     if (msg.type === 'text' && typeof msg.text === 'string') text += `${msg.text} `;
     else if (msg.type === 'end') {
+      language = speakingLanguage();
       queue = queue.then(run).catch((err) => fail(`Local voice failed: ${err instanceof Error ? err.message : String(err)}`));
     }
   });

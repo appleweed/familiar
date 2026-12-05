@@ -6,6 +6,8 @@
 //                  | {type:"panel", side, title?, content} | {type:"panel-close", side}
 //                  | {type:"stage", op, ...}  objects, effects, sounds and backdrop (see src/stage.ts)
 // Page -> server:  {type:"stage-problem", message} | {type:"panel-closed", side} | {type:"ready"} | {type:"muted", muted} | {type:"heard", text} | {type:"spoke", id, interrupted, error?}
+import { LANGUAGES, type Language } from './g2p/index.js';
+import { conversationLanguage, setLineLanguage } from './language.js';
 import { WebSocket, type WebSocketServer } from 'ws';
 import { tuningOverrides } from './tuning.js';
 import { CHARACTERS } from '../src/characters.js';
@@ -300,7 +302,9 @@ export class Hub {
     if (!who) return '';
     const voice = chosenVoice(who.id);
     const sound = voice ? `${voice.name ?? voice.voice}${voice.about ? ` (${voice.about})` : ''}` : (who.voice?.voice ?? '');
-    const note = `You are speaking as the character ${who.name}${sound ? `, in the voice "${sound}"` : ''}. Let that colour your wording, expressions and gestures; do not mention this note.`;
+    const lang = conversationLanguage();
+    const tongue = lang === 'en' ? '' : ` The conversation is in ${LANGUAGES[lang]}: speak ${LANGUAGES[lang]}, and expect the person's words in it.`;
+    const note = `You are speaking as the character ${who.name}${sound ? `, in the voice "${sound}"` : ''}. Let that colour your wording, expressions and gestures; do not mention this note.${tongue}`;
     if (note === this.roleTold) return '';
     this.roleTold = note;
     return note;
@@ -317,6 +321,11 @@ export class Hub {
     if (this.agentPresent) return;
     this.agentPresent = true;
     this.send({ type: 'stage', op: 'agent', present: true });
+  }
+
+  /** Makes the page open its recogniser connection again, so a change of language takes hold. */
+  refreshEars(): void {
+    this.send({ type: 'stage', op: 'ears', provider: this.ears ?? '' });
   }
 
   setEars(provider: string): void {
@@ -442,8 +451,9 @@ export class Hub {
   }
 
   /** Speaks through the avatar and resolves when playback ends or is interrupted. */
-  speak(text: string, expression: string | undefined, signal?: AbortSignal, gesture?: string): Promise<SpeakOutcome> {
+  speak(text: string, expression: string | undefined, signal?: AbortSignal, gesture?: string, language?: Language): Promise<SpeakOutcome> {
     this.requirePage();
+    setLineLanguage(language);
     this.answeredAt = 0;
     this.spokeFrom = Date.now();
     clearTimeout(this.busyTimer);

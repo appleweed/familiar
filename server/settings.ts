@@ -3,7 +3,7 @@
 //
 //   GET  /settings      what is set (never the key itself, only its last four characters)
 //   POST /settings      { elevenlabsKey } to set or clear the key, { character, voice } to give a character a voice,
-//                       { listening } to choose local or cloud speech recognition
+//                       { listening } to choose local or cloud speech recognition, { language } for the conversation's language
 //   GET  /voices        voices to choose from: ?source=local | mine | library, with &search=
 //   POST /voices/add    copies a voice from the public library into the person's ElevenLabs account
 //
@@ -11,6 +11,8 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
+import { isLanguage, type Language } from './g2p/index.js';
+import { setConversationLanguage } from './language.js';
 import { kokoroVoices } from './tts-kokoro.js';
 
 const FILE = resolve('settings.json');
@@ -33,6 +35,8 @@ export function chosenVoice(character: string): CharacterVoice | undefined {
 interface Settings {
   elevenlabsKey?: string;
   listening?: 'local' | 'elevenlabs';
+  /** The language of the conversation: what the local voice speaks and the local recogniser expects. */
+  language?: Language;
   voices?: Record<string, CharacterVoice>;
   /** The character on screen when the app was last used, so it comes back next time. */
   lastCharacter?: string;
@@ -43,6 +47,15 @@ try {
   if (existsSync(FILE)) settings = JSON.parse(readFileSync(FILE, 'utf8')) as Settings;
 } catch (err) {
   console.warn('[settings] settings.json could not be read, starting empty:', err instanceof Error ? err.message : err);
+}
+
+if (isLanguage(settings.language)) setConversationLanguage(settings.language);
+
+/** Changes the conversation's language and keeps the choice. */
+export function chooseLanguage(lang: Language): void {
+  settings.language = lang;
+  setConversationLanguage(lang);
+  save();
 }
 
 function save(): void {
@@ -66,6 +79,7 @@ function summary(): object {
     // Enough to recognise which key it is, and no more.
     keyHint: key ? `…${key.slice(-4)}` : '',
     listening: listeningDefault(),
+    language: settings.language ?? 'en',
     voices: settings.voices ?? {},
     lastCharacter: settings.lastCharacter,
   };
@@ -246,6 +260,7 @@ export function handleSettings(req: IncomingMessage, res: ServerResponse, path: 
         settings.listening = body.listening;
         save();
       }
+      if (isLanguage(body.language)) chooseLanguage(body.language);
       if (typeof body.lastCharacter === 'string' && /^[\w-]{1,40}$/.test(body.lastCharacter) && body.lastCharacter !== settings.lastCharacter) {
         settings.lastCharacter = body.lastCharacter;
         save();

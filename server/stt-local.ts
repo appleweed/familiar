@@ -1,5 +1,5 @@
 // Local listening: speech recognition on the CPU, no account and no network
-// once the models are downloaded (about 480 MB, on first use).
+// once the models are downloaded (about 640 MB, on first use).
 //
 // The page streams microphone audio to WS /stt and gets transcripts back in
 // the same message shapes ElevenLabs' realtime endpoint uses, so the page's
@@ -11,7 +11,8 @@
 //                   {message_type:"diarized_transcript", segment_index, text, words:[{text, speaker_id}]}
 //
 // How it works: Silero VAD finds where speech starts and stops; each finished
-// stretch is transcribed by NVIDIA's Parakeet model, which writes punctuation
+// stretch is transcribed by NVIDIA's Parakeet model (v3: 25 European languages,
+// recognised without being told which), which writes punctuation
 // and capitals. While someone is still talking, what they have said so far is
 // transcribed every half second for the interim text. A speaker model then
 // gives each stretch a speaker label, by comparing voices, so the page can
@@ -49,7 +50,7 @@ export function loadLocalStt(): Promise<Engine> {
     const started = Date.now();
     const [vadFile, asrDir, speakerFile] = await Promise.all([
       modelFile('asr-models', 'silero_vad.onnx'),
-      modelFolder('asr-models', 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8', 'tokens.txt', 'the speech recognition model, about 480 MB'),
+      modelFolder('asr-models', 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8', 'tokens.txt', 'the speech recognition model, about 640 MB'),
       // Optional: without it everything still works, with no speaker labels. ("recongition" is the release's own spelling.)
       modelFile('speaker-recongition-models', 'nemo_en_titanet_small.onnx').catch((err) => {
         console.warn('[ears] no speaker model, voices will not be told apart:', err instanceof Error ? err.message : err);
@@ -258,7 +259,7 @@ export function attachLocalStt(wss: WebSocketServer): void {
         }
       });
 
-      send({ message_type: 'session_started', session_id: 'local', config: { model_id: 'parakeet-tdt-0.6b-v2 (local)', vad_silence_threshold_secs: SILENCE_SECS } });
+      send({ message_type: 'session_started', session_id: 'local', config: { model_id: 'parakeet-tdt-0.6b-v3 (local)', vad_silence_threshold_secs: SILENCE_SECS } });
     })();
   });
 }
