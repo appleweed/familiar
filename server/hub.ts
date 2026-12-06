@@ -12,7 +12,7 @@ import { LANGUAGES, type Language } from './g2p/index.js';
 import { conversationLanguage, setLineLanguage } from './language.js';
 import { WebSocket, type WebSocketServer } from 'ws';
 import { tuningOverrides } from './tuning.js';
-import { CHARACTERS } from '../src/characters.js';
+import { findCharacter } from './characters.js';
 import { chosenVoice } from './settings.js';
 import { loadSaved, writeSaved, type Kind } from './games.js';
 
@@ -351,7 +351,7 @@ export class Hub {
    * Given once, and again whenever the character or its voice changes; empty otherwise.
    */
   roleNote(): string {
-    const who = CHARACTERS.find((c) => c.id === this.character);
+    const who = findCharacter(this.character);
     if (!who) return '';
     const voice = chosenVoice(who.id);
     const sound = voice ? `${voice.name ?? voice.voice}${voice.about ? ` (${voice.about})` : ''}` : (who.voice?.voice ?? '');

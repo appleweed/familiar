@@ -5,6 +5,7 @@
 //   GET  /stt-token  which recogniser the page should use, with a short-lived token for the cloud one
 //   WS   /stt        local speech recognition: the page streams microphone audio, transcripts come back
 //   GET  /asset/…    models, sounds and images the agent has put in the scene
+//   GET  /characters… the list of characters, and each one's model
 //   GET  /games/…    the pages of the games that can be played in the window
 //   GET  /apps/…     the pages of the apps that can be used in it
 //   GET  /…          the built avatar page, when there is one (the desktop app uses this;
@@ -15,6 +16,7 @@ import { extname, join, normalize, resolve } from 'node:path';
 import { WebSocketServer } from 'ws';
 import { handleAsset } from './assets.js';
 import { handleGames } from './games.js';
+import { handleCharacters } from './characters.js';
 import { Hub } from './hub.js';
 import { handleMcp } from './mcp.js';
 import { handleSttToken, sttSummary } from './stt.js';
@@ -63,6 +65,7 @@ const http = createServer((req, res) => {
     return;
   }
   if (handleGames(req, res, path)) return;
+  if (handleCharacters(req, res, path)) return;
   if (handleSettings(req, res, path, new URL(req.url ?? '/', 'http://localhost').searchParams)) return;
   if (path === '/stt-token' && req.method === 'GET') {
     handleSttToken(req, res).catch((err) => {

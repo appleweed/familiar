@@ -1,6 +1,6 @@
 # Rain
 
-`public/models/rain.glb` is Blender Studio's Rain character, converted for real-time use by
+`characters/rain/rain.glb` is Blender Studio's Rain character, converted for real-time use by
 `build_rain.py`.
 
 **Licence:** CC-BY 4.0. Wherever the model is shown or shared, keep the credit:
@@ -11,7 +11,7 @@
 1. Download Rain v4 (a `.blend` file) from https://studio.blender.org/characters/rain/v4/
 2. Run, with Blender 4.2 or later:
 
-       blender -b rain_v4.blend --python tools/rain/build_rain.py -- public/models/rain.glb <work folder> [<check.jpg>]
+       blender -b rain_v4.blend --python tools/rain/build_rain.py -- characters/rain/rain.glb <work folder> [<check.jpg>]
 
    The work folder receives the baked textures. The optional check picture shows the face with
    each baked shape switched on.

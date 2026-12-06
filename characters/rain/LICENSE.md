@@ -1,6 +1,4 @@
-# Models in this folder
-
-## `rain.glb`: CC BY 4.0
+# Rain: CC BY 4.0
 
 **Rain Rig (CC) Blender Foundation | studio.blender.org**
 

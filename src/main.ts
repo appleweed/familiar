@@ -13,7 +13,7 @@ import { Ghost } from './ghost';
 import { GEAR, Settings } from './settings';
 import { hasSpecialAsset } from '@extras';
 import { ICONS, seenChip } from './icons';
-import { CHARACTERS, DEFAULT_CHARACTER, type Character } from './characters';
+import { DEFAULT_CHARACTER, EXTRAS, type Listed } from './characters';
 import { GESTURES, type Gesture } from './gestures';
 import { ThoughtBubble } from './thought';
 import { Speaker } from './speech';
@@ -281,7 +281,7 @@ function showReport(name: string): void {
   const r = avatar.report;
   const lines = [
     `<strong>${escapeHtml(name)}</strong>`,
-    ...CHARACTERS.filter((c) => c.file === name && c.credit).map((c) => `<div id="credit">${escapeHtml(c.credit!)}</div>`),
+    ...available.filter((c) => c.file === name && c.credit).map((c) => `<div id="credit">${escapeHtml(c.credit!)}</div>`),
     `ARKit shapes: <b class="${r.arkitMissing.length ? 'warn' : 'ok'}">${r.arkitFound.length} / ${ARKIT_SHAPES.length}</b>`,
     `Oculus visemes: ${r.oculusFound.length} / 15`,
     `Meshes with shapes: ${r.meshesWithShapes}`,
@@ -340,9 +340,8 @@ async function loadAvatar(source: string | File): Promise<void> {
     walker.obstacles = () => stage.obstacles();
     posture = new Posture(avatar, walker);
     // A character may bring its own clips; the rest share the ones that come with the app.
-    const character = CHARACTERS.find((c) => name.endsWith(c.file));
-    const own = character?.animations;
-    const clips = own ? `/animations/${own}` : '/animations';
+    const character = available.find((c) => name.endsWith(c.file));
+    const clips = character?.clips ?? '/animations';
     const sitting = posture.load(renderer, clips).catch((err) => console.warn('[sit]', err));
     setHome();
     updateCamera(0, true);
@@ -370,7 +369,7 @@ async function loadAvatar(source: string | File): Promise<void> {
 
 // The characters that come with the app. The choice is remembered on this computer.
 const CHARACTER_KEY = 'familiar.character';
-let available: Character[] = [];
+let available: Listed[] = [];
 
 /** Switches to one of the built-in characters. Returns false for an unknown or missing one. */
 const settings = new Settings($<HTMLDialogElement>('#settings'), {
@@ -406,23 +405,27 @@ function chooseCharacter(id: string, remember = true): boolean {
   const voice = settings.voiceFor(character);
   speaker.setVoice(voice?.provider ?? '', voice?.voice);
   // Whatever the last character was doing does not carry over: the new one starts standing at home.
-  loading = loadAvatar(`/models/${character.file}`);
+  loading = loadAvatar(character.model);
   return true;
 }
 
 async function listCharacters(): Promise<void> {
+  // The server knows which characters there are: each is a folder it has found.
+  const all: Listed[] = await fetch('/characters.json')
+    .then((r) => (r.ok ? (r.json() as Promise<Listed[]>) : Promise.reject(new Error(String(r.status)))))
+    .catch(() => [...EXTRAS]);
   // A character whose file is missing is left out of the list.
   const found = await Promise.all(
-    CHARACTERS.map((c) =>
-      hasSpecialAsset(`/models/${c.file}`)
-        .then((special) => special || fetch(`/models/${c.file}`, { method: 'HEAD' }).then((r) => r.ok && !(r.headers.get('content-type') ?? '').includes('text/html')))
+    all.map((c) =>
+      hasSpecialAsset(c.model)
+        .then((special) => special || fetch(c.model, { method: 'HEAD' }).then((r) => r.ok && !(r.headers.get('content-type') ?? '').includes('text/html')))
         .catch(() => false),
     ),
   );
-  available = CHARACTERS.filter((_, i) => found[i]);
+  available = all.filter((_, i) => found[i]);
   // If the check itself failed for all of them, the question went unanswered: offer the whole list
   // and let a missing file report itself when chosen, rather than showing nothing at all.
-  if (!available.length) available = [...CHARACTERS];
+  if (!available.length) available = all;
   characterSelect.replaceChildren(...available.map((c) => new Option(c.name, c.id)));
 }
 characterSelect.addEventListener('change', () => chooseCharacter(characterSelect.value));

@@ -40,6 +40,7 @@ export default defineConfig({
       '/avatar': { target, ws: true },
       '/stt': { target, ws: true },
       '/asset': { target: `http://127.0.0.1:${serverPort}` },
+      '/characters': { target: `http://127.0.0.1:${serverPort}` },
       '/games': { target: `http://127.0.0.1:${serverPort}` },
       '/apps': { target: `http://127.0.0.1:${serverPort}` },
       '/stt-token': { target: `http://127.0.0.1:${serverPort}` },

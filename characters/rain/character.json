@@ -1,0 +1,6 @@
+{
+  "name": "Rain",
+  "model": "rain.glb",
+  "voice": { "provider": "kokoro", "voice": "af_bella" },
+  "credit": "Rain Rig (CC) Blender Foundation | studio.blender.org"
+}

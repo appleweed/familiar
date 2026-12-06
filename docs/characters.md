@@ -1,0 +1,167 @@
+# Making a character for Familiar
+
+A character is the body the agent speaks through: a 3D model that talks, looks at
+you, gestures, walks and sits. It is a folder holding a model and a short file that
+describes it. Familiar finds the folder and animates the model: there is no
+animation to author and no code to write.
+
+Rain, in [`characters/rain`](../characters/rain), is the character that comes with
+the project, and [`tools/rain`](../tools/rain) holds the scripts that made her from
+a film rig. Together they are the example to copy from.
+
+Familiar is extended in three ways, each with its own guide: characters (this
+page), [games](games.md) and [apps](apps.md).
+
+## What Familiar handles, and what you do
+
+Familiar:
+
+- moves the mouth in time with the voice, and blinks, looks about and holds eye
+  contact
+- shows the expression the agent asks for, and gestures to suit what is said
+- walks, sits and stands, by fitting shared animation clips to your skeleton
+- swings hair on springs, lights the scene and casts the shadow
+- gives the character its voice
+
+You:
+
+- supply a model that meets the requirements below
+- describe it in a few lines: its name, its file, its voice and its credit
+- make sure you have the right to use it
+
+Getting a model into the right shape is the real work. Trying one costs nothing:
+drag any `.glb` onto the app window or the dev page. It loads at once, and the
+Model panel at the top left lists the face shapes and bones Familiar found.
+
+## The files
+
+A character is a folder directly under `characters/`. Its name is the character's
+id: small letters, digits and hyphens.
+
+```
+characters/
+  my-character/
+    character.json        what the character is
+    my-character.glb      the model
+    LICENSE.md            where the model came from and its licence
+    clips/                optional: its own walk and sitting clips
+```
+
+Familiar looks in `characters/` each time it lists the characters, so a folder
+added while the app is running appears in the Character list when the window is
+next opened or reloaded. Nothing else has to be edited.
+
+Do not rename the folder later: the person's choice of character and of voice is
+saved under its name.
+
+### `character.json`
+
+```json
+{
+  "name": "Mika",
+  "model": "mika.glb",
+  "voice": { "provider": "kokoro", "voice": "af_heart" },
+  "walk": "female",
+  "credit": "Mika by A. Maker, CC BY 4.0"
+}
+```
+
+| Field | |
+|---|---|
+| `name` | Required. Shown in the Character list, and told to the agent so it can play the part. |
+| `model` | Required. The model's file name in this folder. It must end in `.glb`. |
+| `voice` | The voice the character speaks with unless the person picks another. `provider` is `kokoro` (the free voice that runs on the computer) or `elevenlabs`; `voice` is a voice within it, such as `af_heart` or `am_michael`. Left out, the app's default voice is used. |
+| `walk` | `female` or `male`: which walk clip suits the character. Left out, it is guessed from the file name. |
+| `credit` | The attribution the model's licence asks for. It is shown with the model. |
+| `animations` | The name of a folder inside this one holding the character's own `walk_female.glb` or `walk_male.glb`, `sit_down.glb`, `sit_idle.glb` and `stand_up.glb`. Left out, the shared clips in `public/animations/` are used, which suits most models. |
+
+A folder whose `character.json` is missing or unreadable, or whose model file is
+not there, is left out of the list.
+
+## The model
+
+One `.glb` file, with:
+
+- **A humanoid skeleton with Mixamo's bone names** (`Hips`, `Spine`, `LeftArm`,
+  `LeftForeArm`, and so on, with or without the `mixamorig:` prefix). The walk,
+  sit and gesture animations are fitted onto these names. Without them the
+  character still talks, but stays where it stands.
+- **Face blendshapes.** The 52 ARKit shapes (`jawOpen`, `mouthSmileLeft`,
+  `eyeBlinkLeft`, ...) give the full range of expression and lip movement. Oculus
+  visemes are understood too. A model with fewer shapes works, with less
+  expression.
+- **Real-world scale**, in metres, standing on the ground at the origin and
+  facing +Z, as glTF exports normally are.
+- **Plain materials.** Bake film shaders to textures, and keep eyes matte: glossy
+  or transparent eye shells wash out under the app's lights.
+- **Hair bones**, optionally, named `Ponytail1`, `Ponytail2`, ... or `Strand1`,
+  ...: these swing on springs.
+
+### A face that is not ARKit
+
+A model whose face shapes have other names can still be used. Add a rig profile
+to [`src/rigs.ts`](../src/rigs.ts): it names a few shapes that identify the rig,
+and says how to make each mouth shape and each ARKit shape out of the shapes the
+model has. The file's first profile is a worked example. The Model panel shows
+which profile, if any, a loaded model matched.
+
+## Adding it
+
+1. Make a folder under `characters/` and put the `.glb` in it.
+2. Write its `character.json`.
+3. Open Familiar, or reload its window, and pick the character from the Character
+   list. The agent can switch to it too, with `set_character`.
+
+In a copy of the project that is `npm run dev`. In an installed Familiar, the
+`characters` folder is inside the app's `resources/app` folder.
+
+## Testing
+
+- **The Model panel.** It reports how many ARKit shapes and visemes were found,
+  whether there is a head bone, and which rig profile matched. Missing shapes are
+  listed.
+- **In conversation.** Start a conversation and check that the mouth moves with
+  the words, the eyes blink, and each expression reads: ask the agent to go through
+  happy, surprised, concerned, curious and thinking.
+- **Moving.** Ask the agent to walk left and back, and to sit on a chair (it can
+  bring one in with `show_object`). Watch the feet on the floor and the hands when
+  seated.
+- **Tuning.** A pose that is slightly off, such as arms through the hips when
+  seated, can be corrected live: the agent's `tune` tool adjusts any bone and saves
+  the result.
+
+## What a character is not
+
+- **Not a personality file.** The agent is told the character's name and the
+  sound of its voice, and plays the part from that. There is no script to write.
+- **Not animations.** Characters share the walk and sitting clips unless you give
+  one its own folder.
+- **Not code.** Only models and clips are read from a character's folder (`.glb`
+  files); nothing in it is run.
+- **Not available to games and apps.** A game or app never receives the model. The
+  character stays Familiar's, whatever is open beside it.
+
+## Contributing a character to this repository
+
+Characters are welcome as pull requests. Because the file is redistributed to
+everyone who clones the project, the licence matters as much as the model:
+
+- **You must have the right to share it under an open licence**: your own work,
+  or a model published as CC0 or CC BY (or similar) that permits redistribution
+  and adaptation. Models from asset stores, Mixamo characters, game rips, and
+  likenesses of real people or existing characters cannot be accepted.
+- **AI-generated models**: say which service made it and confirm that its terms
+  let you release the result openly.
+- **Record the licence.** Put a `LICENSE.md` in the character's folder with the
+  source, the licence, the credit line it asks for, and what you changed, as
+  [Rain's](../characters/rain/LICENSE.md) does. Put the same credit line in
+  `credit`.
+- **Keep it small.** Aim for under 10 MB, with textures no larger than 2048
+  pixels.
+- **Include how it was made** where you can: a conversion script under
+  `tools/<name>/`, or a note on the source file and steps, so the model can be
+  rebuilt.
+
+A pull request for a character adds one folder and touches nothing else, unless
+the face needs a new rig profile. Include a screenshot of the character in the app
+and confirm that it talks (the mouth moves), blinks, walks and sits.

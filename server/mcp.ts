@@ -12,7 +12,7 @@ import { loadSkills } from '@modelcontextprotocol/server/ext/skills/node';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { z } from 'zod';
 import { GESTURES } from '../src/gestures.js';
-import { CHARACTERS, CHARACTER_IDS } from '../src/characters.js';
+import { findCharacter, listCharacters } from './characters.js';
 import { AssetError, generateSound, registerAsset } from './assets.js';
 import { AvatarUnavailable, type Hub } from './hub.js';
 import { findGame, gameUrl, listGames, type Kind } from './games.js';
@@ -556,15 +556,17 @@ async function buildServer(hub: Hub): Promise<McpServer> {
       title: 'Change the character',
       description:
         'Swaps the character on screen for another of the built-in ones: ' +
-        CHARACTERS.map((c) => `"${c.id}" (${c.name})`).join(', ') +
+        listCharacters().map((c) => `"${c.id}" (${c.name})`).join(', ') +
         '. The new character starts standing in the middle, so anything it was sitting on or walking to is forgotten. ' +
         'The choice is remembered for next time. Use it when the person asks for a different character or avatar.',
-      inputSchema: { character: z.enum(CHARACTER_IDS).describe('Which character.') },
+      inputSchema: { character: z.string().min(1).max(40).describe('Which character, by its id.') },
     },
     async ({ character }) => {
       try {
-        hub.setCharacter(character);
-        return text(`Switching to ${CHARACTERS.find((c) => c.id === character)?.name}. It takes a moment to load.`);
+        const who = findCharacter(character.trim().toLowerCase());
+        if (!who) return text(`No character called "${character}". There are: ${listCharacters().map((c) => c.id).join(', ')}.`, true);
+        hub.setCharacter(who.id);
+        return text(`Switching to ${who.name}. It takes a moment to load.`);
       } catch (err) {
         return failure(err);
       }

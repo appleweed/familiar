@@ -53,6 +53,7 @@
       "dist-private/**",
       "electron/**",
       "skills/**",
+      "characters/**",
       "games/**",
       "apps/**",
       "package.json"

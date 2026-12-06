@@ -110,99 +110,43 @@ Other commands:
 The page is three.js, the desktop shell is Electron, and Claude Code reaches the
 app through a local MCP server.
 
-## Games
+## Extending Familiar
 
-Familiar can open a game beside the character for you and Claude to play. Say
-"let's play chess". You move by clicking; Claude sees the game and moves through
-the same few tools for every game, and talks as it plays.
+Familiar can be extended in three ways, and each has a guide and a working example
+to copy:
 
-A game is a folder with a web page and a short description file. It needs no
-server and no build step, and it runs closed off from the rest of your computer.
-[Making a game for Familiar](docs/games.md) explains the whole contract, with the
-chess game in `games/chess` as the example to copy.
+| | What it is | Guide | Example |
+|---|---|---|---|
+| **Characters** | The body the agent speaks through: a 3D model and a short file that describes it. | [Making a character](docs/characters.md) | Rain, in `characters/rain` |
+| **Games** | Something you and Claude play, taking turns: a web page with a referee. | [Making a game](docs/games.md) | Chess, in `games/chess` |
+| **Apps** | Something you use together, where the page holds the plan and Claude is its voice. | [Making an app](docs/apps.md) | The French tutor, in `apps/french` |
 
-## Apps
+Each is a folder you drop in: `characters/<name>`, `games/<name>` or
+`apps/<name>`. Familiar finds it; there is no list to edit, no server and no build
+step. Each guide ends with what a contribution to this repository needs.
 
-An app is something you and Claude use together in the window, where the page holds
-the plan and the record and Claude is its voice. Say "teach me some French" to try
-the one included: a beginner's course of eighteen short lessons. Claude says each
-phrase, listens to you say it, prompts you when you miss, and plays the other part
-in a short scene at the end; the app decides what comes next and when an old phrase
-is due again. Your progress is kept in a file on your own computer.
-
-Apps are built like games: a folder with a web page, no server, no build step.
-[Making an app for Familiar](docs/apps.md) explains how, with the tutor in
-`apps/french` as the example to copy.
-
-## Characters
+### Characters
 
 The repository includes one character, Rain. More characters will be offered
-separately.
+separately. To try a model of your own, drag its `.glb` onto the app window;
+[Making a character](docs/characters.md) covers what the model needs, how to add
+it, and how to submit one.
 
-### Adding your own character
+### Games
 
-A character is one `.glb` file and one line of code. To try a model before doing
-anything else, drag the `.glb` onto the app window or the dev page: it loads at
-once, and the Model panel (top left) lists the face shapes and bones it found.
+Say "let's play chess" and a board opens beside the character. You move by
+clicking or by saying your move; Claude sees the game and moves through the same
+few tools for every game, and talks as it plays. A game runs closed off from the
+rest of your computer. [Making a game](docs/games.md) explains the whole contract.
 
-The model needs:
+### Apps
 
-- **A humanoid skeleton with Mixamo's bone names** (`Hips`, `Spine`, `LeftArm`,
-  `LeftForeArm`, and so on, with or without the `mixamorig:` prefix). The walk,
-  sit and gesture animations are retargeted onto these names. Without them the
-  character still talks, but stays put.
-- **Face blendshapes.** The 52 ARKit shapes (`jawOpen`, `mouthSmileLeft`,
-  `eyeBlinkLeft`, ...) give the full range of expression and lip movement. Oculus
-  visemes are understood too. A model with fewer shapes works with less
-  expression.
-- **Real-world scale**, in metres, standing on the ground at the origin and
-  facing +Z, as glTF exports normally are.
-- **Plain materials.** Bake film shaders to textures, and keep eyes matte: glossy
-  or transparent eye shells wash out under the app's lights.
-- Optional: hair bones named `Ponytail1`, `Ponytail2`, ... or `Strand1`, ... swing
-  on springs.
-
-To add it to your copy:
-
-1. Put the file in `public/models/`.
-2. Add a line to `CHARACTERS` in [`src/characters.ts`](src/characters.ts):
-
-   ```ts
-   { id: 'mika', name: 'Mika', file: 'mika.glb', walk: 'female', credit: '...', voice: { provider: 'kokoro', voice: 'af_heart' } },
-   ```
-
-   `walk`, `credit` and `voice` are optional. `credit` is shown with the model.
-3. Run `npm run dev` and pick it from the Character list.
-
-Getting a model into that shape is the real work. [`tools/rain/`](tools/rain/)
-holds the Blender scripts that converted Rain from a film rig, and its README
-describes the method; it is the best starting point for converting another
-rigged character.
-
-### Submitting a character to this repository
-
-Characters are welcome as pull requests. Because the file is redistributed to
-everyone who clones the project, the licence matters as much as the model:
-
-- **You must have the right to share it under an open licence**: your own work,
-  or a model published as CC0 or CC BY (or similar) that permits redistribution
-  and adaptation. Models from asset stores, Mixamo characters, game rips, and
-  likenesses of real people or existing characters cannot be accepted.
-- **AI-generated models**: say which service made it and confirm that its terms
-  let you release the result openly.
-- **Record the licence.** Add a section for your file to
-  [`public/models/LICENSE.md`](public/models/LICENSE.md) with the source, the
-  licence, the credit line it asks for, and what you changed. Put the same
-  credit line in the character's `credit` field.
-- **Keep it small.** Aim for under 10 MB, with textures no larger than 2048
-  pixels.
-- **Include how it was made** where you can: a conversion script under
-  `tools/<name>/`, or a note on the source file and steps, so the model can be
-  rebuilt.
-
-In the pull request, include a screenshot of the character in the app and
-confirm that it talks (the mouth moves), blinks, walks and sits. Then check the
-change with `npm run typecheck`.
+Say "teach me some French" to try the one included: a beginner's course of
+eighteen short lessons. Claude says each phrase, listens to you say it, prompts
+you when you miss, and plays the other part in a short scene at the end; the app
+decides what comes next and when an old phrase is due again. Your progress is kept
+in a file on your own computer. [Making an app](docs/apps.md) explains how to
+build one.
 
 ## Credits and licences
 
@@ -210,7 +154,7 @@ The code is under the [MIT licence](LICENSE). Assets have their own terms, each
 recorded in a `LICENSE.md` beside the files:
 
 - **Rain** character: Rain Rig (CC) Blender Foundation | studio.blender.org,
-  CC BY 4.0, adapted for this project. See `public/models/LICENSE.md`.
+  CC BY 4.0, adapted for this project. See `characters/rain/LICENSE.md`.
 - **Walk and sit animations**: [Mesh2Motion](https://mesh2motion.org), CC0. See
   `public/animations/LICENSE.md`.
 - **Speech**: [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and the Kokoro
