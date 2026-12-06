@@ -81,7 +81,7 @@ function status() {
   if (record.length) lines.push(`Last move: ${SIDE[other(position.turn)]} played ${record.at(-1)}.`);
   lines.push('Board (capitals are White, small letters Black, a dot is an empty square):', diagram(), `FEN: ${toFen(position)}`);
   lines.push(`Moves so far: ${moveText() || 'none'}`);
-  if (!result && position.turn === agent()) lines.push(`Your legal moves: ${legalText()}`);
+  if (!result) lines.push(`${position.turn === agent() ? 'Your legal moves' : "The person's legal moves"}: ${legalText()}`);
   return lines.join('\n');
 }
 
@@ -90,28 +90,40 @@ function legalText() {
   return legal.map((m) => san(position, m, legal)).join(', ');
 }
 
-function agentMove(text) {
+/**
+ * A move that came through the agent: its own, or one the person asked for aloud
+ * ("pawn to e4", "I resign") instead of clicking.
+ */
+function toldMove(text, by) {
   const said = text.trim();
+  const mine = by !== 'person';
+  const side = mine ? agent() : person;
   if (/^new(\s+game)?$/i.test(said)) {
-    if (!result) throw new Error('A game is in progress. Finish it or resign before starting another.');
+    if (!result) throw new Error('A game is in progress. It has to be finished or resigned before another starts.');
     newGame(person);
     return `A new game has started. You play ${SIDE[agent()]}. ${agent() === 'w' ? 'Make the first move.' : 'The person moves first.'}`;
   }
   if (result) throw new Error(`The game is over: ${resultText()}. Send "new game" to play again.`);
-  if (/^resign(s|ed)?$/i.test(said)) {
-    result = { result: 'resignation', winner: person };
+  if (/^(resign(s|ed)?|quit)$/i.test(said)) {
+    result = { result: 'resignation', winner: other(side) };
     draw();
-    return 'You resigned. The person wins.';
+    return mine ? 'You resigned. The person wins.' : 'The person resigned. You win.';
   }
-  if (position.turn !== agent()) throw new Error("It is the person's turn, not yours. Wait for their move.");
+  if (position.turn !== side) {
+    throw new Error(mine ? "It is the person's turn, not yours. Wait for their move." : 'It is your turn, not the person\'s. Make your own move first.');
+  }
   const move = find(position, said);
-  if (!move) throw new Error(`"${said}" is not a legal move here (or could mean two moves). Your legal moves: ${legalText()}`);
+  if (!move) {
+    throw new Error(`"${said}" is not a legal move here (or could mean two moves). ${mine ? 'Your legal moves' : "The person's legal moves"}: ${legalText()}`);
+  }
   const written = apply(move);
-  if (result) return `You played ${written}. The game is over: ${resultText()}.`;
-  return `You played ${written}.${inCheck(position) ? ' The person is in check.' : ''} It is the person's turn.`;
+  const who = mine ? 'You played' : 'Played for the person:';
+  if (result) return `${who} ${written}. The game is over: ${resultText()}.`;
+  const check = inCheck(position) ? (mine ? ' The person is in check.' : ' You are in check.') : '';
+  return `${who} ${written}.${check} It is ${mine ? "the person's" : 'your'} turn.`;
 }
 
-const familiar = connect({ status, move: agentMove });
+const familiar = connect({ status, move: toldMove });
 
 // ---------------------------------------------------------------------------
 // The person's side: click a piece, then where it goes.

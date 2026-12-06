@@ -84,8 +84,8 @@ export class GameFrame {
   }
 
   /** Passes a question or a move from the agent to the game. */
-  ask(req: number, what: 'status' | 'move', move: string | undefined): void {
+  ask(req: number, what: 'status' | 'move', move: string | undefined, by: 'agent' | 'person'): void {
     // The frame has no origin of its own to name, so the message is addressed to whatever is in it.
-    this.frame?.contentWindow?.postMessage({ familiar: 1, type: 'ask', req, what, move }, '*');
+    this.frame?.contentWindow?.postMessage({ familiar: 1, type: 'ask', req, what, move, by }, '*');
   }
 }

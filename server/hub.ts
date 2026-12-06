@@ -438,7 +438,7 @@ export class Hub {
   }
 
   /** Asks the game how it stands, or gives it the agent's move. */
-  askGame(what: 'status' | 'move', move?: string): Promise<GameReply> {
+  askGame(what: 'status' | 'move', move?: string, by: 'agent' | 'person' = 'agent'): Promise<GameReply> {
     if (!this.game) return Promise.resolve({ ok: false, text: 'No game is open. Use list_games and start_game.' });
     this.requireOpenPage();
     if (!this.gameReady) return Promise.resolve({ ok: false, text: `${this.game.name} is still loading. Try again in a moment.` });
@@ -450,7 +450,7 @@ export class Hub {
       setTimeout(() => {
         if (this.gameAsks.delete(req)) resolve({ ok: false, text: 'The game did not answer in time.' });
       }, 15_000);
-      this.send({ type: 'game', op: 'ask', req, what, move });
+      this.send({ type: 'game', op: 'ask', req, what, move, by });
     });
   }
 

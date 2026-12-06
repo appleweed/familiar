@@ -4,7 +4,7 @@
 //
 //   const familiar = connect({
 //     status() { return 'Free text: what the agent needs to know to play right now.'; },
-//     move(text) { /* play the agent's move, or throw an Error saying why not */ return 'What happened.'; },
+//     move(text, by) { /* play the move, or throw an Error saying why not */ return 'What happened.'; },
 //   });
 //   familiar.report('The person played e4. It is your turn.');
 //
@@ -15,9 +15,11 @@
  * @typedef {object} Handlers
  * @property {() => string | Promise<string>} status
  *   Called whenever the agent asks how the game stands, at any time. Return plain text.
- * @property {(text: string) => string | Promise<string>} move
- *   Called with the agent's move, as the text it sent. Play it and return what happened, or
- *   throw an Error whose message says why it cannot be played (and, ideally, what can be).
+ * @property {(text: string, by: 'agent' | 'person') => string | Promise<string>} move
+ *   Called with a move, as the text the agent sent. `by` says whose move it is: the agent's
+ *   own, or one the person asked for aloud instead of clicking. Play it and return what
+ *   happened, or throw an Error whose message says why it cannot be played (and, ideally,
+ *   what can be).
  */
 
 /**
@@ -38,7 +40,7 @@ export function connect(handlers) {
       const ask = event.data;
       if (event.source !== host || !ask || ask.familiar !== 1 || ask.type !== 'ask') return;
       try {
-        const text = ask.what === 'move' ? await handlers.move(String(ask.move ?? '')) : await handlers.status();
+        const text = ask.what === 'move' ? await handlers.move(String(ask.move ?? ''), ask.by === 'person' ? 'person' : 'agent') : await handlers.status();
         post({ type: 'reply', req: ask.req, ok: true, text: String(text ?? '') });
       } catch (err) {
         post({ type: 'reply', req: ask.req, ok: false, text: err instanceof Error ? err.message : String(err) });
@@ -53,7 +55,7 @@ export function connect(handlers) {
     /**
      * Tells the agent that something happened it should answer now: the person moved,
      * the person started a new game in which the agent goes first, time ran out.
-     * Not for the agent's own moves: `move` already returned those.
+     * Not for moves that came through `move`: it already returned those.
      * @param {string} text
      */
     report(text) {

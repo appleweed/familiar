@@ -787,17 +787,28 @@ async function buildServer(hub: Hub): Promise<McpServer> {
   server.registerTool(
     'game_move',
     {
-      title: 'Make your move in the game',
+      title: 'Make a move in the game',
       description:
-        'Plays your move in the open game. The move is text in whatever form the game asks for (start_game and ' +
+        'Plays a move in the open game: yours, or with for_person the one the person has just asked for aloud. ' +
+        'This describes your own move. The move is text in whatever form the game asks for (start_game and ' +
         'game_status say what that is), and the game is the referee: it either plays the move and says what ' +
         'happened, or refuses it and says why. A refused move changes nothing, so correct it and send it again. ' +
         'After your move it is usually the person\'s turn: say something, and their move comes back with what they say.',
-      inputSchema: { move: z.string().min(1).max(200).describe('Your move, written the way this game expects.') },
+      inputSchema: {
+        move: z.string().min(1).max(200).describe('The move, written the way this game expects.'),
+        for_person: z
+          .boolean()
+          .optional()
+          .describe(
+            'Set true to play the person\'s move for them, only when they have just said in words what they want to play ' +
+              '("pawn to e4", "I resign") instead of clicking. Turn what they said into the game\'s notation; if it is ' +
+              'unclear or could be two moves, ask before playing. Never choose a move for them.',
+          ),
+      },
     },
-    async ({ move }) => {
+    async ({ move, for_person }) => {
       try {
-        const reply = await hub.askGame('move', move);
+        const reply = await hub.askGame('move', move, for_person ? 'person' : 'agent');
         return text(fromGame(hub, reply.ok ? reply.text || 'Played.' : `Not played: ${reply.text || 'the game refused the move.'}`), !reply.ok);
       } catch (err) {
         return failure(err);

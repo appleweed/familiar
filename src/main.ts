@@ -733,7 +733,7 @@ function connectLink(): void {
     let msg: {
       type?: string; id?: number; text?: string; state?: AvatarState; expression?: string; gesture?: string; long?: boolean;
       side?: Side | 'all'; title?: string; content?: string;
-      op?: string; name?: string; url?: string; req?: number; what?: string; move?: string;
+      op?: string; name?: string; url?: string; req?: number; what?: string; move?: string; by?: string;
     };
     try {
       msg = JSON.parse(String(ev.data));
@@ -756,7 +756,7 @@ function connectLink(): void {
     } else if (msg.type === 'game') {
       if (msg.op === 'open' && typeof msg.name === 'string' && typeof msg.url === 'string') game.open(msg.name, msg.url);
       else if (msg.op === 'close') game.close();
-      else if (msg.op === 'ask' && typeof msg.req === 'number') game.ask(msg.req, msg.what === 'move' ? 'move' : 'status', msg.move);
+      else if (msg.op === 'ask' && typeof msg.req === 'number') game.ask(msg.req, msg.what === 'move' ? 'move' : 'status', msg.move, msg.by === 'person' ? 'person' : 'agent');
     } else if (msg.type === 'stage') {
       handleStage(msg as Record<string, unknown>);
     } else if (msg.type === 'stop') {

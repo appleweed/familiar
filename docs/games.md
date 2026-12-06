@@ -80,13 +80,14 @@ The page imports one script and makes one call:
              'Free squares: a2, a3, b1, b3, c1, c2, c3';
     },
 
-    // The agent sent a move, as text. Play it and say what happened,
-    // or throw an Error that says why not.
-    move(text) {
+    // A move arrived as text: the agent's own (by is 'agent'), or one the person
+    // said aloud and the agent passed on (by is 'person'). Play it and say what
+    // happened, or throw an Error that says why not.
+    move(text, by) {
       const square = text.trim().toLowerCase();
       if (!isFree(square)) throw new Error(`${square} is not a free square. Free squares: ${freeSquares()}`);
-      play('O', square);
-      return `You took ${square}. It is the person's turn.`;
+      play(by === 'person' ? 'X' : 'O', square);
+      return by === 'person' ? `Played ${square} for the person. It is your turn.` : `You took ${square}. It is the person's turn.`;
     },
   });
 
@@ -103,12 +104,23 @@ That is the whole contract:
 | | When | What it is for |
 |---|---|---|
 | `status()` | The agent calls `game_status`, at any time | Return free text: who plays what, whose turn it is, the position, what just happened and, on the agent's turn, what it may do. May return a promise. |
-| `move(text)` | The agent calls `game_move` | Play the move and return what happened, or throw an `Error` whose message says why it cannot be played. A thrown error changes nothing; the agent corrects the move and tries again. May return a promise. |
+| `move(text, by)` | The agent calls `game_move` | Play the move and return what happened, or throw an `Error` whose message says why it cannot be played. A thrown error changes nothing; the agent corrects the move and tries again. `by` is `'agent'` for the agent's own move and `'person'` for one the person spoke. May return a promise. |
 | `familiar.report(text)` | Something happened that the agent should answer now | The person moved, or started a game in which the agent goes first, or resigned. The agent is told at once, even while it is waiting for the person to speak. |
 | `familiar.note(text)` | Something happened that needs no answer | The agent is told along with the next thing it hears. |
 | `familiar.connected` | | `false` when the page is opened by itself in a browser. |
 
-Do not `report` the agent's own moves: `move` has already returned them.
+Do not `report` a move that came through `move`: it has already returned what happened.
+
+### Spoken moves
+
+The person can say a move instead of clicking: "knight to f3", "I resign". The
+agent hears it, works out which move is meant, and sends it to `move` with `by`
+set to `'person'`. Your game then plays it for the person's side, under the same
+rules as a click: refuse it if it is not their turn or not legal. To make this
+work well, have `status` list the legal moves for whoever is to move, not only for
+the agent, so the agent can match what it heard against them. A game that ignores
+`by` treats every move as the agent's, and spoken moves will simply be refused as
+out of turn.
 
 ### Writing for the agent
 
@@ -141,7 +153,7 @@ to play yours.
 | `list_games` | The games installed, with each one's `description`. |
 | `start_game` | Opens a game and returns its `guide` and first `status`. |
 | `game_status` | Calls your `status()`. |
-| `game_move` | Calls your `move(text)`. |
+| `game_move` | Calls your `move(text, by)`. |
 | `end_game` | Closes the game. |
 
 The person's moves reach the agent as part of the conversation. While the agent
