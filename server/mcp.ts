@@ -16,7 +16,8 @@ import { findCharacter, listCharacters } from './characters.js';
 import { AssetError, generateSound, registerAsset } from './assets.js';
 import { AvatarUnavailable, type Hub } from './hub.js';
 import { findGame, gameUrl, listGames, type Kind } from './games.js';
-import { describeTuning, setTuning } from './tuning.js';
+import { describeTuning, setTuning, tuningOverrides } from './tuning.js';
+import { isCharacterKey } from '../src/tuning.js';
 import { kokoroVoices } from './tts-kokoro.js';
 
 // Mirrors EXPRESSIONS in src/face.ts, which holds the matching face presets.
@@ -706,8 +707,10 @@ async function buildServer(hub: Hub): Promise<McpServer> {
       title: 'Adjust the animation live',
       description:
         'For shaping how the character moves while the person watches: changes a number on the running page at ' +
-        'once, with no reload, and saves it in tuning.json so it stays. Call it with no arguments to list every ' +
-        'setting with its current value. Two kinds of key. Named settings, such as walk_speed_scale, gesture_size, ' +
+        'once, with no reload, and saves it so it stays. How a character moves (gesture size, head sway, walking ' +
+        'speed, the sitting cross-fades and every bone correction) is saved with the character on screen, in its ' +
+        'own folder, and does not affect the others; the camera and stage settings are saved for the whole app. ' +
+        'Call it with no arguments to list every setting with its current value. Two kinds of key. Named settings, such as walk_speed_scale, gesture_size, ' +
         'head_sway, the cross-fade times between sitting clips, camera rates and the object pop-in. And pose ' +
         'corrections on any bone, as bone.<Name>.<when>.<axis> in degrees, for example bone.LeftForeArm.seated.x: ' +
         'Name is a Mixamo bone (Hips, Spine, Spine1, Spine2, Neck, Head, LeftShoulder, LeftArm, LeftForeArm, ' +
@@ -722,10 +725,15 @@ async function buildServer(hub: Hub): Promise<McpServer> {
     },
     async ({ key, value }) => {
       try {
-        if (!key) return text(describeTuning());
-        if (!setTuning(key, value ?? null)) return text(`Unknown key "${key}". Call tune with no arguments to see what can be changed.`, true);
-        hub.tune(key, value ?? null);
-        return text(value === undefined ? `${key} is back to its default.` : `${key} = ${value}, saved.`);
+        const who = findCharacter(hub.onScreen);
+        if (!key) return text(describeTuning(hub.onScreen, who?.name));
+        const problem = setTuning(key, value ?? null, hub.onScreen);
+        if (problem) return text(problem, true);
+        // What is in force now, which for a setting put back may be the value the character came with.
+        const now = tuningOverrides(hub.onScreen)[key] ?? null;
+        hub.tune(key, now);
+        const whose = isCharacterKey(key) ? ` for ${who?.name ?? 'this character'}` : '';
+        return text(value === undefined ? `${key} is back to ${now === null ? 'its default' : now}${whose}.` : `${key} = ${value}${whose}, saved.`);
       } catch (err) {
         return failure(err);
       }

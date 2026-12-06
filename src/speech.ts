@@ -214,6 +214,10 @@ export class Speaker {
             }
             // After a network stall, restart from "now" instead of playing late chunks on top of each other.
             const chunkStart = Math.max(this.nextTime, ctx.currentTime + 0.02);
+            // The mouth's times count from the start of the line as if the sound never paused. When a
+            // piece arrives after the one before it has finished playing, the sound is late by that
+            // much, and so must the mouth be, or it runs ahead and stops before the voice does.
+            utteranceStart += chunkStart - this.nextTime;
             const buffer = ctx.createBuffer(1, samples.length, SAMPLE_RATE);
             buffer.copyToChannel(samples, 0);
             const src = ctx.createBufferSource();

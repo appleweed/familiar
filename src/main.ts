@@ -17,7 +17,7 @@ import { DEFAULT_CHARACTER, EXTRAS, type Listed } from './characters';
 import { GESTURES, type Gesture } from './gestures';
 import { ThoughtBubble } from './thought';
 import { Speaker } from './speech';
-import { T, applyTune, boneOffsets } from './tuning';
+import { T, applyTune, boneOffsets, resetTuning } from './tuning';
 import { EFFECTS, PLACES, Stage, type Effect, type Place } from './stage';
 
 type AvatarState = 'idle' | 'listening' | 'thinking' | 'speaking';
@@ -238,6 +238,8 @@ function handleStage(msg: Record<string, unknown>): void {
   } else if (msg.op === 'tune') {
     // One value, or every saved one at once when the page connects. null puts a default back.
     const values = (msg.values && typeof msg.values === 'object' ? msg.values : { [str(msg.key)]: msg.value }) as Record<string, unknown>;
+    // A full set, for the character now on screen: nothing of the last character's carries over.
+    if (msg.reset === true) resetTuning();
     for (const [key, value] of Object.entries(values)) applyTune(key, typeof value === 'number' && Number.isFinite(value) ? value : null);
   } else if (msg.op === 'sit') {
     sitOn(str(msg.on));

@@ -1,6 +1,8 @@
 // Numbers that shape the animation and can be changed while the page runs,
 // so a pose or a blend can be adjusted by eye without a reload. The server
-// keeps changes in tuning.json and hands them back to the page when it loads.
+// keeps the changes and hands them back to the page: those about how a character
+// moves are kept with that character and change when it does (see CHARACTER_KEYS);
+// the rest, about the camera and the stage, are kept once for the app.
 //
 // Shared by the page and the server: keep this file free of browser APIs.
 
@@ -34,6 +36,23 @@ export const TUNING_DEFAULTS = {
 
 export type TuningKey = keyof typeof TUNING_DEFAULTS;
 
+/**
+ * The named settings that belong to a character, since bodies differ: what suits one is wrong
+ * for the next. Every bone correction belongs to a character too.
+ */
+export const CHARACTER_KEYS: ReadonlySet<string> = new Set<TuningKey>([
+  'seated_forearm_lift_degrees',
+  'walk_speed_scale',
+  'gesture_size',
+  'head_sway',
+  'sit_to_idle_fade_seconds',
+  'idle_to_stand_fade_seconds',
+  'stand_to_walk_fade_seconds',
+]);
+
+/** True for a setting kept with the character, false for one kept for the whole app. */
+export const isCharacterKey = (key: string): boolean => CHARACTER_KEYS.has(key) || BONE_KEY.test(key);
+
 /** The live values. Code reads these every frame. */
 export const T: Record<TuningKey, number> = { ...TUNING_DEFAULTS };
 
@@ -60,6 +79,12 @@ export const boneOffsets = new Map<string, BoneOffset>();
 
 export function isTuningKey(key: string): boolean {
   return key in TUNING_DEFAULTS || BONE_KEY.test(key);
+}
+
+/** Puts every value back to its default: done before another character's values are applied. */
+export function resetTuning(): void {
+  Object.assign(T, TUNING_DEFAULTS);
+  boneOffsets.clear();
 }
 
 /** Sets one value; null puts back the default. Returns false for an unknown key. */

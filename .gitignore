@@ -16,3 +16,5 @@ release-public/
 settings.json
 # What games and apps have saved: the person's own progress
 app-data/
+# Changes to a character's tuning made in an installed copy
+character-tuning/

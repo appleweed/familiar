@@ -30,6 +30,12 @@ interface Joint {
   tail: THREE.Vector3;
   prev: THREE.Vector3;
   feel: Feel;
+  /**
+   * How far off the head this part is kept, in metres: the hair's thickness, or less where it was
+   * modelled closer than that. Hair gathered in a band sits against the head, or inside it; pushed
+   * out to its full thickness it would fight its own length every frame and visibly throb.
+   */
+  clear: number;
 }
 
 const DOWN = new THREE.Vector3(0, -1, 0);
@@ -50,6 +56,7 @@ export class Springs {
   private readonly centre = new THREE.Vector3();
   private readonly top = new THREE.Vector3();
   private readonly aim = new THREE.Quaternion();
+  private readonly slide = new THREE.Vector3();
 
   constructor(root: THREE.Object3D) {
     root.updateWorldMatrix(true, true);
@@ -67,12 +74,20 @@ export class Springs {
         tail,
         prev: tail.clone(),
         feel,
+        clear: feel.radius,
       });
     });
     root.traverse((bone) => {
       if (/^(mixamorig:?)?head$/i.test(bone.name)) this.head = bone;
       if (/headtop_end$/i.test(bone.name)) this.headTop = bone;
     });
+    if (this.head && this.headTop) {
+      const centre = this.head.getWorldPosition(new THREE.Vector3());
+      const top = this.headTop.getWorldPosition(new THREE.Vector3());
+      const radius = centre.distanceTo(top) / 2;
+      centre.lerp(top, 0.5);
+      for (const j of this.joints) j.clear = Math.min(j.feel.radius, j.tail.distanceTo(centre) - radius);
+    }
   }
 
   /** The bones this moves; nothing else should pose them. */
@@ -119,11 +134,32 @@ export class Springs {
         .addScaledVector(DOWN, feel.gravity * dt);
       this.next.sub(this.at).setLength(j.length).add(this.at);
       if (radius && feel.radius) {
-        const keep = radius + feel.radius;
+        const keep = radius + j.clear;
         this.move.copy(this.next).sub(this.centre);
         if (this.move.lengthSq() < keep * keep) {
-          this.next.copy(this.centre).addScaledVector(this.move.normalize(), keep);
-          this.next.sub(this.at).setLength(j.length).add(this.at);
+          // The tip must stay a bone's length from its base and off the head, both at once. Pushing it
+          // out and then pulling it back to length satisfies neither when the base sits against the
+          // head, as the band of a ponytail does, and the hair throbs. So turn the bone about its
+          // base, by the least that clears the head: `out` points from the head through the base,
+          // and the bone may lean away from that by no more than the angle whose cosine is `limit`.
+          const out = this.slide.copy(this.at).sub(this.centre);
+          const depth = out.length();
+          out.normalize();
+          const limit = Math.min(1, (keep * keep - depth * depth - j.length * j.length) / (2 * depth * j.length || 1e-9));
+          const dir = this.move.copy(this.next).sub(this.at).normalize();
+          const along = dir.dot(out);
+          if (along < limit) {
+            dir.addScaledVector(out, -along);
+            if (dir.lengthSq() < 1e-10) dir.copy(this.restDir).addScaledVector(out, -this.restDir.dot(out));
+            dir.setLength(Math.sqrt(Math.max(0, 1 - limit * limit))).addScaledVector(out, limit);
+            this.next.copy(this.at).addScaledVector(dir, j.length);
+          }
+          // Resting on the head, it may slide along it but must not bounce off it: being pushed out
+          // would otherwise count as speed, and hair lying against the head would never lie still.
+          const normal = this.move.copy(this.next).sub(this.centre).normalize();
+          this.slide.copy(this.next).sub(j.tail);
+          this.slide.addScaledVector(normal, -this.slide.dot(normal));
+          j.tail.copy(this.next).sub(this.slide);
         }
       }
       j.prev.copy(j.tail);

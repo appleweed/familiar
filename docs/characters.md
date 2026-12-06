@@ -44,6 +44,7 @@ characters/
     character.json        what the character is
     my-character.glb      the model
     LICENSE.md            where the model came from and its licence
+    tuning.json           optional: adjustments to how it moves, written by Familiar
     clips/                optional: its own walk and sitting clips
 ```
 
@@ -77,6 +78,30 @@ saved under its name.
 
 A folder whose `character.json` is missing or unreadable, or whose model file is
 not there, is left out of the list.
+
+### `tuning.json`
+
+Bodies differ: a gesture that suits one character puts another's fingers through
+its face. So how a character moves is adjusted for that character alone, and the
+adjustments are kept in a `tuning.json` in its folder. You do not write this file.
+Ask the agent to change something while you watch ("make her gestures a bit
+smaller", "her arms go through her hips when she sits"); it uses its `tune` tool,
+the change shows at once, and it is saved here.
+
+```json
+{
+  "gesture_size": 0.88,
+  "bone.LeftForeArm.seated.x": -3
+}
+```
+
+What is kept with the character: the size of its gestures, how much its head
+sways, its walking speed, the cross-fades between its sitting clips, and a
+correction on any bone, standing, walking or seated. A setting that is not in the
+file has its default. Settings for the camera and the stage are not a character's;
+they are kept once, in the `tuning.json` beside Familiar's settings.
+
+Commit the file with the character, so everyone gets it as you tuned it.
 
 ## The model
 
@@ -112,8 +137,10 @@ which profile, if any, a loaded model matched.
 3. Open Familiar, or reload its window, and pick the character from the Character
    list. The agent can switch to it too, with `set_character`.
 
-In a copy of the project that is `npm run dev`. In an installed Familiar, the
-`characters` folder is inside the app's `resources/app` folder.
+In a copy of the project that is `npm run dev`. With an installed Familiar, make a
+`characters` folder beside its settings file and put your character's folder in
+it: Familiar looks there as well as in its own `characters` folder, and a
+character there takes the place of one with the same name that came with the app.
 
 ## Testing
 
@@ -127,8 +154,8 @@ In a copy of the project that is `npm run dev`. In an installed Familiar, the
   bring one in with `show_object`). Watch the feet on the floor and the hands when
   seated.
 - **Tuning.** A pose that is slightly off, such as arms through the hips when
-  seated, can be corrected live: the agent's `tune` tool adjusts any bone and saves
-  the result.
+  seated, or gestures that reach too far, can be corrected live: the agent's `tune`
+  tool makes the change and saves it in this character's `tuning.json`.
 
 ## What a character is not
 

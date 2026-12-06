@@ -117,7 +117,7 @@ export class Hub {
       this.ready = false;
       // A reloaded page starts empty: put back whatever the agent has on show.
       for (const [side, panel] of this.panels) ws.send(JSON.stringify({ type: 'panel', side, ...panel }));
-      ws.send(JSON.stringify({ type: 'stage', op: 'tune', values: tuningOverrides() }));
+      ws.send(JSON.stringify({ type: 'stage', op: 'tune', reset: true, values: tuningOverrides(this.character) }));
       for (const object of this.objects.values()) ws.send(JSON.stringify({ type: 'stage', op: 'object', ...object }));
       // The game comes back too, though from its beginning: a page's own state does not survive a reload.
       if (this.game) ws.send(JSON.stringify({ type: 'game', op: 'open', ...this.game, saved: loadSaved(this.game) }));
@@ -153,6 +153,8 @@ export class Hub {
           this.dismissed.push(msg.side);
         } else if (msg.type === 'character' && typeof msg.character === 'string') {
           this.character = msg.character.slice(0, 40);
+          // Each character has its own tuning: put the last one's back to the defaults and apply this one's.
+          this.send({ type: 'stage', op: 'tune', reset: true, values: tuningOverrides(this.character) });
         } else if (msg.type === 'camera') {
           this.cameraOn = Boolean(msg.on);
           if (!this.cameraOn) this.present = null;
@@ -557,6 +559,11 @@ export class Hub {
   }
 
   /** Passes a live animation adjustment to the page, started or not. */
+  /** The id of the character on screen, once the page has said. */
+  get onScreen(): string | null {
+    return this.character;
+  }
+
   tune(key: string, value: number | null): void {
     this.send({ type: 'stage', op: 'tune', key, value });
   }
