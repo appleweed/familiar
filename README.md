@@ -27,6 +27,9 @@ Familiar is an independent project. It is not made or endorsed by Anthropic.
   character: you move by clicking, Claude moves and talks about it. Chess is
   included, and a game is just a web page, so you can
   [make your own](docs/games.md).
+- **Teaches you French.** A tutor app gives short spoken lessons that build on each
+  other, with review and progress saved on your computer. Apps are web pages too:
+  [make your own](docs/apps.md).
 - **Sees you, if you let it.** With the camera switched on, the character notices
   a nod, a wave, a thumbs up or pointing. The camera is off until you turn it on.
 
@@ -117,6 +120,19 @@ A game is a folder with a web page and a short description file. It needs no
 server and no build step, and it runs closed off from the rest of your computer.
 [Making a game for Familiar](docs/games.md) explains the whole contract, with the
 chess game in `games/chess` as the example to copy.
+
+## Apps
+
+An app is something you and Claude use together in the window, where the page holds
+the plan and the record and Claude is its voice. Say "teach me some French" to try
+the one included: a beginner's course of eighteen short lessons. Claude says each
+phrase, listens to you say it, prompts you when you miss, and plays the other part
+in a short scene at the end; the app decides what comes next and when an old phrase
+is due again. Your progress is kept in a file on your own computer.
+
+Apps are built like games: a folder with a web page, no server, no build step.
+[Making an app for Familiar](docs/apps.md) explains how, with the tutor in
+`apps/french` as the example to copy.
 
 ## Characters
 

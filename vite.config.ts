@@ -41,6 +41,7 @@ export default defineConfig({
       '/stt': { target, ws: true },
       '/asset': { target: `http://127.0.0.1:${serverPort}` },
       '/games': { target: `http://127.0.0.1:${serverPort}` },
+      '/apps': { target: `http://127.0.0.1:${serverPort}` },
       '/stt-token': { target: `http://127.0.0.1:${serverPort}` },
       '/settings': { target: `http://127.0.0.1:${serverPort}` },
       '/voices': { target: `http://127.0.0.1:${serverPort}` },

@@ -14,6 +14,7 @@ import { WebSocket, type WebSocketServer } from 'ws';
 import { tuningOverrides } from './tuning.js';
 import { CHARACTERS } from '../src/characters.js';
 import { chosenVoice } from './settings.js';
+import { loadSaved, writeSaved, type Kind } from './games.js';
 
 export type PanelSide = 'left' | 'right';
 
@@ -40,6 +41,16 @@ export interface PersonEvent {
   kind: 'said' | 'seen' | 'game';
   text: string;
   at: number;
+  /** For a report: the name of the game or app it came from. */
+  from?: string;
+}
+
+/** A game or app open in the window. */
+export interface OpenGame {
+  kind: Kind;
+  id: string;
+  name: string;
+  url: string;
 }
 
 /** What a game answered: its text, and whether it took the move or question. */
@@ -109,7 +120,7 @@ export class Hub {
       ws.send(JSON.stringify({ type: 'stage', op: 'tune', values: tuningOverrides() }));
       for (const object of this.objects.values()) ws.send(JSON.stringify({ type: 'stage', op: 'object', ...object }));
       // The game comes back too, though from its beginning: a page's own state does not survive a reload.
-      if (this.game) ws.send(JSON.stringify({ type: 'game', op: 'open', ...this.game }));
+      if (this.game) ws.send(JSON.stringify({ type: 'game', op: 'open', ...this.game, saved: loadSaved(this.game) }));
       if (this.ears) ws.send(JSON.stringify({ type: 'stage', op: 'ears', provider: this.ears }));
       if (this.voice) ws.send(JSON.stringify({ type: 'stage', op: 'voice', ...this.voice }));
       if (this.backdrop) ws.send(JSON.stringify({ type: 'stage', op: 'backdrop', url: this.backdrop }));
@@ -176,7 +187,7 @@ export class Hub {
           this.gameAsks.delete(msg.req);
           pending({ ok: msg.ok === true, text: typeof msg.text === 'string' ? msg.text.slice(0, GAME_TEXT_MAX) : '' });
         } else if (msg.type === 'game-event' && typeof msg.text === 'string' && msg.text.trim() && this.game) {
-          this.record('game', msg.text.trim().slice(0, 600));
+          this.record('game', msg.text.trim().slice(0, 600), this.game.name);
           // Something the agent should answer now, usually the person's move: stop waiting for speech.
           if (msg.wake && this.heard.length === 0) {
             if (this.waiter) {
@@ -186,8 +197,11 @@ export class Hub {
               resolve(null);
             } else this.gameWaits = true;
           }
+        } else if (msg.type === 'game-save' && typeof msg.text === 'string' && this.game) {
+          // Whatever the page says, it is kept under the name of the game this server opened.
+          if (!writeSaved(this.game, msg.text)) this.problems.push(`${this.game.name} tried to save something that could not be kept.`);
         } else if (msg.type === 'game-closed') {
-          if (this.game) this.record('game', `The person closed ${this.game.name}.`);
+          if (this.game) this.record('game', `The person closed ${this.game.name}.`, this.game.name);
           this.dropGame();
         } else if (msg.type === 'muted') {
           this.micMuted = Boolean(msg.muted);
@@ -388,16 +402,16 @@ export class Hub {
 
   // The game open in the window, if any. Its page lives in a frame on the avatar page, which
   // carries the agent's questions and moves in and the game's answers and reports out.
-  private game: { id: string; name: string; url: string } | null = null;
+  private game: OpenGame | null = null;
   private gameReady = false;
   private readonly gameWaiting: Array<() => void> = [];
   private readonly gameAsks = new Map<number, (reply: GameReply) => void>();
   /** The game has reported something that wants an answer, and nobody was listening. */
   private gameWaits = false;
 
-  /** The name of the game being played, or null. */
-  get gameName(): string | null {
-    return this.game?.name ?? null;
+  /** The game or app that is open, or null. */
+  get opened(): OpenGame | null {
+    return this.game;
   }
 
   private dropGame(): void {
@@ -409,11 +423,11 @@ export class Hub {
   }
 
   /** Opens a game in the window and resolves once its page has said it is ready. */
-  async openGame(game: { id: string; name: string; url: string }): Promise<void> {
+  async openGame(game: OpenGame): Promise<void> {
     this.requireOpenPage();
     this.dropGame();
     this.game = game;
-    this.send({ type: 'game', op: 'open', ...game });
+    this.send({ type: 'game', op: 'open', ...game, saved: loadSaved(game) });
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (this.game === game) {
@@ -439,7 +453,7 @@ export class Hub {
 
   /** Asks the game how it stands, or gives it the agent's move. */
   askGame(what: 'status' | 'move', move?: string, by: 'agent' | 'person' = 'agent'): Promise<GameReply> {
-    if (!this.game) return Promise.resolve({ ok: false, text: 'No game is open. Use list_games and start_game.' });
+    if (!this.game) return Promise.resolve({ ok: false, text: 'Nothing is open.' });
     this.requireOpenPage();
     if (!this.gameReady) return Promise.resolve({ ok: false, text: `${this.game.name} is still loading. Try again in a moment.` });
     // Asking is how the agent takes its turn, so nothing is left waiting on it.
@@ -504,8 +518,8 @@ export class Hub {
   private spokeFrom = 0;
   private spokeUntil = 0;
 
-  private record(kind: PersonEvent['kind'], text: string): void {
-    this.events.push({ kind, text, at: Date.now() });
+  private record(kind: PersonEvent['kind'], text: string, from?: string): void {
+    this.events.push({ kind, text, at: Date.now(), from });
     if (this.events.length > 40) this.events.shift();
   }
   /** When a gesture that stands as an answer arrived with nobody listening yet. */

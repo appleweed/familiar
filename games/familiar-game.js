@@ -16,6 +16,7 @@
  * @property {() => string | Promise<string>} status
  *   Called whenever the agent asks how the game stands, at any time. Return plain text.
  * @property {(text: string, by: 'agent' | 'person') => string | Promise<string>} move
+ *   (An app may name this `action` instead: it is the same handler.)
  *   Called with a move, as the text the agent sent. `by` says whose move it is: the agent's
  *   own, or one the person asked for aloud instead of clicking. Play it and return what
  *   happened, or throw an Error whose message says why it cannot be played (and, ideally,
@@ -34,20 +35,33 @@ export function connect(handlers) {
     if (host) host.postMessage({ familiar: 1, ...message }, '*');
     else if (message.type === 'event') console.log(`[familiar] ${message.wake ? 'report' : 'note'}: ${message.text}`);
   };
+  // What was saved last time arrives once, when Familiar answers the hello.
+  let welcomed;
+  const saved = new Promise((resolve) => (welcomed = resolve));
 
   if (host) {
     window.addEventListener('message', async (event) => {
       const ask = event.data;
-      if (event.source !== host || !ask || ask.familiar !== 1 || ask.type !== 'ask') return;
+      if (event.source !== host || !ask || ask.familiar !== 1) return;
+      if (ask.type === 'welcome') {
+        let data = null;
+        try {
+          data = typeof ask.saved === 'string' ? JSON.parse(ask.saved) : null;
+        } catch {}
+        welcomed(data);
+        return;
+      }
+      if (ask.type !== 'ask') return;
       try {
-        const text = ask.what === 'move' ? await handlers.move(String(ask.move ?? ''), ask.by === 'person' ? 'person' : 'agent') : await handlers.status();
+        const act = handlers.move ?? handlers.action;
+        const text = ask.what === 'move' ? await act(String(ask.move ?? ''), ask.by === 'person' ? 'person' : 'agent') : await handlers.status();
         post({ type: 'reply', req: ask.req, ok: true, text: String(text ?? '') });
       } catch (err) {
         post({ type: 'reply', req: ask.req, ok: false, text: err instanceof Error ? err.message : String(err) });
       }
     });
     post({ type: 'hello' });
-  }
+  } else welcomed(null);
 
   return {
     /** True when the page is running inside Familiar. */
@@ -68,6 +82,22 @@ export function connect(handlers) {
      */
     note(text) {
       post({ type: 'event', wake: false, text: String(text) });
+    },
+    /**
+     * What `save` kept last time, or null the first time (and when run outside Familiar).
+     * @returns {Promise<any>}
+     */
+    load() {
+      return saved;
+    },
+    /**
+     * Keeps something for next time: progress, a game in play, settings. Anything JSON can
+     * hold, up to 256 KB; each call replaces what was kept before. It is stored in a file on
+     * the person's own computer and given back by `load` the next time the page opens.
+     * @param {any} data
+     */
+    save(data) {
+      post({ type: 'save', text: JSON.stringify(data) });
     },
   };
 }

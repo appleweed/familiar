@@ -6,6 +6,7 @@
 //   WS   /stt        local speech recognition: the page streams microphone audio, transcripts come back
 //   GET  /asset/…    models, sounds and images the agent has put in the scene
 //   GET  /games/…    the pages of the games that can be played in the window
+//   GET  /apps/…     the pages of the apps that can be used in it
 //   GET  /…          the built avatar page, when there is one (the desktop app uses this;
 //                    in development Vite serves the page and proxies the rest here)
 import { createReadStream, existsSync, statSync } from 'node:fs';

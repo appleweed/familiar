@@ -667,6 +667,7 @@ const game: GameFrame = new GameFrame($('#game'), {
     if (wake) face.lookToward('right');
     sendLink({ type: 'game-event', text, wake });
   },
+  onSave: (text) => sendLink({ type: 'game-save', text }),
   onClosed: () => sendLink({ type: 'game-closed' }),
   onLayout(open) {
     // The character keeps the part of the window the game leaves free.
@@ -733,7 +734,7 @@ function connectLink(): void {
     let msg: {
       type?: string; id?: number; text?: string; state?: AvatarState; expression?: string; gesture?: string; long?: boolean;
       side?: Side | 'all'; title?: string; content?: string;
-      op?: string; name?: string; url?: string; req?: number; what?: string; move?: string; by?: string;
+      op?: string; name?: string; url?: string; req?: number; what?: string; move?: string; by?: string; saved?: string | null;
     };
     try {
       msg = JSON.parse(String(ev.data));
@@ -754,7 +755,7 @@ function connectLink(): void {
       const image = eyes.snapshot();
       sendLink({ type: 'looked', id: msg.id, image, error: image ? undefined : 'The camera is off. Only the person can turn it on, with the Camera button on the avatar page.' });
     } else if (msg.type === 'game') {
-      if (msg.op === 'open' && typeof msg.name === 'string' && typeof msg.url === 'string') game.open(msg.name, msg.url);
+      if (msg.op === 'open' && typeof msg.name === 'string' && typeof msg.url === 'string') game.open(msg.name, msg.url, typeof msg.saved === 'string' ? msg.saved : null);
       else if (msg.op === 'close') game.close();
       else if (msg.op === 'ask' && typeof msg.req === 'number') game.ask(msg.req, msg.what === 'move' ? 'move' : 'status', msg.move, msg.by === 'person' ? 'person' : 'agent');
     } else if (msg.type === 'stage') {

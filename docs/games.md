@@ -7,6 +7,9 @@ code to write and nothing for the player to set up.
 
 The chess game in [`games/chess`](../games/chess) is a complete example to copy from.
 
+Familiar also runs **apps**, which are built the same way but are not turn-based: a
+tutor, an exercise, a tool. See [Making an app for Familiar](apps.md).
+
 ## What Familiar handles, and what you do
 
 Familiar:
@@ -107,6 +110,8 @@ That is the whole contract:
 | `move(text, by)` | The agent calls `game_move` | Play the move and return what happened, or throw an `Error` whose message says why it cannot be played. A thrown error changes nothing; the agent corrects the move and tries again. `by` is `'agent'` for the agent's own move and `'person'` for one the person spoke. May return a promise. |
 | `familiar.report(text)` | Something happened that the agent should answer now | The person moved, or started a game in which the agent goes first, or resigned. The agent is told at once, even while it is waiting for the person to speak. |
 | `familiar.note(text)` | Something happened that needs no answer | The agent is told along with the next thing it hears. |
+| `await familiar.load()` | | What `save` kept last time, or `null`. |
+| `familiar.save(data)` | | Keeps `data` (anything JSON can hold, up to 256 KB) in a file on the person's computer, for a game that should survive closing. [Making an app](apps.md#saving) says more. |
 | `familiar.connected` | | `false` when the page is opened by itself in a browser. |
 
 Do not `report` a move that came through `move`: it has already returned what happened.
@@ -168,7 +173,8 @@ runs in is closed off:
 - It can run scripts, draw, play sound and load files from its own folder.
 - It cannot read or change anything in Familiar, use the microphone or camera,
   open windows, or keep data in the browser's storage (`localStorage` and cookies
-  are not available; keep state in memory).
+  are not available; keep state in memory, and use `familiar.save` for anything
+  that should last).
 - It cannot reach the internet, or anything else on the computer, except the
   servers listed under `network` in its `game.json`.
 - The avatar stays Familiar's. A game does not receive the character's model and

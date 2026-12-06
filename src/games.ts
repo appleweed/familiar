@@ -13,6 +13,8 @@ export interface GameEvents {
   onReply(req: number, ok: boolean, text: string): void;
   /** The game reported something; `wake` when the agent should answer now. */
   onEvent(text: string, wake: boolean): void;
+  /** The game asked for something to be kept for next time, as JSON text. */
+  onSave(text: string): void;
   /** The person closed the game themselves. */
   onClosed(): void;
   /** The game opened or closed, so the rest of the page can make room. */
@@ -20,9 +22,12 @@ export interface GameEvents {
 }
 
 const TEXT_MAX = 6000;
+const SAVE_MAX = 256 * 1024;
 
 export class GameFrame {
   private frame: HTMLIFrameElement | null = null;
+  /** What this game saved last time, handed to it when it says hello. */
+  private saved: string | null = null;
 
   constructor(
     private readonly host: HTMLElement,
@@ -34,7 +39,10 @@ export class GameFrame {
       const msg = e.data as { familiar?: unknown; type?: unknown; req?: unknown; ok?: unknown; text?: unknown; wake?: unknown } | null;
       if (!msg || msg.familiar !== 1) return;
       const text = typeof msg.text === 'string' ? msg.text.slice(0, TEXT_MAX) : '';
-      if (msg.type === 'hello') this.events.onReady();
+      if (msg.type === 'hello') {
+        this.frame.contentWindow?.postMessage({ familiar: 1, type: 'welcome', saved: this.saved }, '*');
+        this.events.onReady();
+      } else if (msg.type === 'save' && typeof msg.text === 'string' && msg.text.length <= SAVE_MAX) this.events.onSave(msg.text);
       else if (msg.type === 'reply' && typeof msg.req === 'number') this.events.onReply(msg.req, msg.ok === true, text);
       else if (msg.type === 'event' && text.trim()) this.events.onEvent(text, msg.wake === true);
     });
@@ -44,13 +52,14 @@ export class GameFrame {
     return this.frame !== null;
   }
 
-  open(name: string, url: string): void {
-    // Only games this app's own server hands out.
-    if (!url.startsWith('/games/')) return;
+  open(name: string, url: string, saved: string | null): void {
+    // Only games and apps this app's own server hands out.
+    if (!url.startsWith('/games/') && !url.startsWith('/apps/')) return;
     this.remove();
+    this.saved = saved;
     this.host.innerHTML =
       '<header class="game-head"><h2 class="game-title"></h2>' +
-      '<button class="popup-close" type="button" aria-label="Close the game" title="Close the game">×</button></header>';
+      '<button class="popup-close" type="button" aria-label="Close" title="Close">×</button></header>';
     this.host.querySelector('.game-title')!.textContent = name;
     this.host.querySelector('button')!.addEventListener('click', () => {
       this.close();

@@ -54,6 +54,7 @@
       "electron/**",
       "skills/**",
       "games/**",
+      "apps/**",
       "package.json"
     ],
     "asar": false,
