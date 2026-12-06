@@ -7,6 +7,7 @@ import { Locomotion } from './locomotion';
 import { Posture } from './posture';
 import { ScribeEars } from './ears-scribe';
 import { Panels, type Side } from './panels';
+import { GameFrame } from './games';
 import { EXPRESSIONS, Face, type Expression } from './face';
 import { Ghost } from './ghost';
 import { GEAR, Settings } from './settings';
@@ -645,10 +646,35 @@ function guessExpression(text: string): Expression {
   return 'neutral';
 }
 
+// The game sits on the right, so the character treats it as something open on that side.
+let panelsOpen = { left: false, right: false };
+const lookAround = () => face.setPanels({ left: panelsOpen.left, right: panelsOpen.right || game.isOpen });
+
 const panels = new Panels($('#popups'), {
   onShow: (side) => face.lookToward(side),
-  onChange: (open) => face.setPanels(open),
+  onChange: (open) => {
+    panelsOpen = open;
+    lookAround();
+  },
   onDismiss: (side) => sendLink({ type: 'panel-closed', side }),
+});
+
+const game: GameFrame = new GameFrame($('#game'), {
+  onReady: () => sendLink({ type: 'game-ready' }),
+  onReply: (req, ok, text) => sendLink({ type: 'game-reply', req, ok, text }),
+  onEvent(text, wake) {
+    // The person has just moved: the character looks over at the board.
+    if (wake) face.lookToward('right');
+    sendLink({ type: 'game-event', text, wake });
+  },
+  onClosed: () => sendLink({ type: 'game-closed' }),
+  onLayout(open) {
+    // The character keeps the part of the window the game leaves free.
+    document.body.classList.toggle('gaming', open);
+    resize();
+    lookAround();
+    if (open) face.lookToward('right');
+  },
 });
 
 // Speak requests run one at a time, in order.
@@ -707,6 +733,7 @@ function connectLink(): void {
     let msg: {
       type?: string; id?: number; text?: string; state?: AvatarState; expression?: string; gesture?: string; long?: boolean;
       side?: Side | 'all'; title?: string; content?: string;
+      op?: string; name?: string; url?: string; req?: number; what?: string; move?: string;
     };
     try {
       msg = JSON.parse(String(ev.data));
@@ -726,6 +753,10 @@ function connectLink(): void {
     } else if (msg.type === 'look' && typeof msg.id === 'number') {
       const image = eyes.snapshot();
       sendLink({ type: 'looked', id: msg.id, image, error: image ? undefined : 'The camera is off. Only the person can turn it on, with the Camera button on the avatar page.' });
+    } else if (msg.type === 'game') {
+      if (msg.op === 'open' && typeof msg.name === 'string' && typeof msg.url === 'string') game.open(msg.name, msg.url);
+      else if (msg.op === 'close') game.close();
+      else if (msg.op === 'ask' && typeof msg.req === 'number') game.ask(msg.req, msg.what === 'move' ? 'move' : 'status', msg.move);
     } else if (msg.type === 'stage') {
       handleStage(msg as Record<string, unknown>);
     } else if (msg.type === 'stop') {

@@ -1,0 +1,91 @@
+// A game the person and the agent play together, shown beside the character.
+//
+// The game is somebody's web page, so it is kept at arm's length: it runs in a frame that may
+// run scripts and nothing more (no access to this page, its storage, the microphone or the
+// server's other doors), and the only thing that passes between the two is a handful of
+// messages. The agent's questions and moves go in; the game's answers and reports come out.
+// The other end of those messages is games/familiar-game.js. See docs/games.md.
+
+export interface GameEvents {
+  /** The game's page has loaded and said hello. */
+  onReady(): void;
+  /** The game answered a question or a move. */
+  onReply(req: number, ok: boolean, text: string): void;
+  /** The game reported something; `wake` when the agent should answer now. */
+  onEvent(text: string, wake: boolean): void;
+  /** The person closed the game themselves. */
+  onClosed(): void;
+  /** The game opened or closed, so the rest of the page can make room. */
+  onLayout(open: boolean): void;
+}
+
+const TEXT_MAX = 6000;
+
+export class GameFrame {
+  private frame: HTMLIFrameElement | null = null;
+
+  constructor(
+    private readonly host: HTMLElement,
+    private readonly events: GameEvents,
+  ) {
+    window.addEventListener('message', (e) => {
+      // Only the game in the frame is listened to, and only messages of the agreed shape.
+      if (!this.frame || e.source !== this.frame.contentWindow) return;
+      const msg = e.data as { familiar?: unknown; type?: unknown; req?: unknown; ok?: unknown; text?: unknown; wake?: unknown } | null;
+      if (!msg || msg.familiar !== 1) return;
+      const text = typeof msg.text === 'string' ? msg.text.slice(0, TEXT_MAX) : '';
+      if (msg.type === 'hello') this.events.onReady();
+      else if (msg.type === 'reply' && typeof msg.req === 'number') this.events.onReply(msg.req, msg.ok === true, text);
+      else if (msg.type === 'event' && text.trim()) this.events.onEvent(text, msg.wake === true);
+    });
+  }
+
+  get isOpen(): boolean {
+    return this.frame !== null;
+  }
+
+  open(name: string, url: string): void {
+    // Only games this app's own server hands out.
+    if (!url.startsWith('/games/')) return;
+    this.remove();
+    this.host.innerHTML =
+      '<header class="game-head"><h2 class="game-title"></h2>' +
+      '<button class="popup-close" type="button" aria-label="Close the game" title="Close the game">×</button></header>';
+    this.host.querySelector('.game-title')!.textContent = name;
+    this.host.querySelector('button')!.addEventListener('click', () => {
+      this.close();
+      this.events.onClosed();
+    });
+    const frame = document.createElement('iframe');
+    frame.title = name;
+    // Scripts only: no same-origin access, no pop-ups, no forms, no navigating this window.
+    frame.setAttribute('sandbox', 'allow-scripts');
+    frame.setAttribute('allow', 'autoplay');
+    frame.referrerPolicy = 'no-referrer';
+    frame.src = url;
+    this.host.append(frame);
+    this.frame = frame;
+    this.host.hidden = false;
+    requestAnimationFrame(() => this.host.classList.add('open'));
+    this.events.onLayout(true);
+  }
+
+  close(): void {
+    if (!this.frame) return;
+    this.remove();
+    this.events.onLayout(false);
+  }
+
+  private remove(): void {
+    this.frame = null;
+    this.host.classList.remove('open');
+    this.host.hidden = true;
+    this.host.replaceChildren();
+  }
+
+  /** Passes a question or a move from the agent to the game. */
+  ask(req: number, what: 'status' | 'move', move: string | undefined): void {
+    // The frame has no origin of its own to name, so the message is addressed to whatever is in it.
+    this.frame?.contentWindow?.postMessage({ familiar: 1, type: 'ask', req, what, move }, '*');
+  }
+}

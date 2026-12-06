@@ -1,0 +1,6 @@
+{
+  "name": "Chess",
+  "description": "Chess against the person, with a referee that accepts only legal moves.",
+  "entry": "index.html",
+  "guide": "You and the person play chess on a board in the window. The person moves by clicking; you move with game_move. Write a move in standard notation (Nf3, exd5, O-O, e8=Q) or as from and to squares (g1f3, e7e8q); a promotion must name its piece. The referee refuses an illegal move and lists the legal ones. Two other things you can send as a move: \"resign\", and \"new game\" once a game is over (the person picks the colours with the buttons under the board). game_status gives the board, the moves so far and, on your turn, your legal moves: read it before you move. Play your own game and play to win unless the person asks otherwise. Talk the way a person does across a board: a word about the position or their last move, not a list of coordinates."
+}

@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Chess</title>
+    <style>
+      :root {
+        color-scheme: dark; font: 14px/1.45 Inter, system-ui, sans-serif;
+        --text: #e8ebf2; --muted: #a9b1c1; --line: rgb(255 255 255 / 13%);
+        --accent: #e08a6b; --on-accent: #1a0e09; --live: #73ccff;
+        --light: #c9cfdd; --dark: #66748f; --mark: #e08a6b;
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; margin: 0; }
+      body {
+        display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 14px;
+        background: #161b27; color: var(--text); overflow: auto;
+      }
+      .seat { width: min(100%, var(--board)); display: flex; justify-content: space-between; color: var(--muted); }
+      .seat b { color: var(--text); font-weight: 600; }
+      .seat .turn { color: var(--live); }
+      /* The board is as big as the frame allows while leaving room for the rest. */
+      body { --board: min(100vw - 28px, 100vh - 250px, 640px); }
+      #board {
+        position: relative; flex: none; width: var(--board); height: var(--board);
+        display: grid; grid-template: repeat(8, 1fr) / repeat(8, 1fr);
+        border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 1px var(--line), 0 12px 30px rgb(0 0 0 / 35%);
+        user-select: none;
+      }
+      .sq {
+        position: relative; display: grid; place-items: center; padding: 0; border: 0; cursor: default;
+        font: inherit; font-size: calc(var(--board) / 8 * 0.74); line-height: 1; color: inherit;
+      }
+      .sq.light { background: var(--light); } .sq.dark { background: var(--dark); }
+      .sq.w { color: #fffdf7; -webkit-text-stroke: 1.2px #232a3a; paint-order: stroke fill; text-shadow: 0 2px 3px rgb(0 0 0 / 45%); }
+      .sq.b { color: #141820; text-shadow: 0 1px 0 rgb(255 255 255 / 25%); }
+      .sq.mine { cursor: pointer; }
+      .sq:focus-visible { outline: 3px solid var(--live); outline-offset: -3px; }
+      .sq.last::after, .sq.picked::after {
+        content: ''; position: absolute; inset: 0; background: var(--mark); opacity: 0.38; pointer-events: none;
+      }
+      .sq.picked::after { background: var(--live); opacity: 0.45; }
+      .sq.check { background: radial-gradient(circle, #e5645a 25%, transparent 78%), var(--here); }
+      .sq.light.check { --here: var(--light); } .sq.dark.check { --here: var(--dark); }
+      /* Where the picked piece may go. */
+      .sq.target { cursor: pointer; }
+      .sq.target::before {
+        content: ''; position: absolute; width: 28%; height: 28%; border-radius: 50%;
+        background: rgb(20 24 32 / 38%); pointer-events: none;
+      }
+      .sq.target.b::before, .sq.target.w::before {
+        width: 86%; height: 86%; background: none; box-shadow: inset 0 0 0 4px rgb(20 24 32 / 40%);
+      }
+      .coord { position: absolute; font-size: 10px; font-weight: 600; opacity: 0.55; color: #1b2030; text-shadow: none; pointer-events: none; }
+      .coord.file { right: 3px; bottom: 1px; } .coord.rank { left: 3px; top: 1px; }
+      #promote {
+        position: absolute; inset: 0; display: grid; place-content: center; grid-auto-flow: column; gap: 8px;
+        background: rgb(14 17 26 / 72%);
+      }
+      #promote[hidden] { display: none; }
+      #promote button { width: calc(var(--board) / 7); height: calc(var(--board) / 7); font-size: calc(var(--board) / 11); border-radius: 12px; }
+      #status { min-height: 1.45em; font-weight: 600; text-align: center; }
+      #moves {
+        width: min(100%, var(--board)); max-height: 4.6em; overflow: auto; color: var(--muted);
+        font: 13px/1.5 ui-monospace, 'Cascadia Code', Consolas, monospace; scrollbar-width: thin;
+      }
+      #moves b { color: var(--text); font-weight: 500; }
+      #controls { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+      button.act {
+        min-height: 34px; padding: 0 14px; border: 0; border-radius: 17px; cursor: pointer;
+        background: rgb(255 255 255 / 8%); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); font: inherit; font-weight: 500;
+      }
+      button.act:hover { background: rgb(255 255 255 / 14%); }
+      button.act:disabled { opacity: 0.4; cursor: default; }
+      button.act:focus-visible { outline: 2px solid var(--live); outline-offset: 2px; }
+    </style>
+  </head>
+  <body>
+    <div class="seat" id="top"></div>
+    <div id="board" role="group" aria-label="Chess board">
+      <div id="promote" hidden></div>
+    </div>
+    <div class="seat" id="bottom"></div>
+    <div id="status" role="status" aria-live="polite"></div>
+    <div id="moves" aria-label="Moves so far"></div>
+    <div id="controls">
+      <button class="act" id="new-white" type="button">New game as White</button>
+      <button class="act" id="new-black" type="button">New game as Black</button>
+      <button class="act" id="resign" type="button">Resign</button>
+    </div>
+    <script type="module" src="game.js"></script>
+  </body>
+</html>

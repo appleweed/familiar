@@ -23,6 +23,10 @@ Familiar is an independent project. It is not made or endorsed by Anthropic.
 - **Things to look at.** Claude can open panels beside the character for lists,
   numbers and commands, and bring 3D objects, effects, sounds and a backdrop into
   the scene.
+- **Plays games with you.** Ask Claude for a game and a board opens beside the
+  character: you move by clicking, Claude moves and talks about it. Chess is
+  included, and a game is just a web page, so you can
+  [make your own](docs/games.md).
 - **Sees you, if you let it.** With the camera switched on, the character notices
   a nod, a wave, a thumbs up or pointing. The camera is off until you turn it on.
 
@@ -102,6 +106,17 @@ Other commands:
 
 The page is three.js, the desktop shell is Electron, and Claude Code reaches the
 app through a local MCP server.
+
+## Games
+
+Familiar can open a game beside the character for you and Claude to play. Say
+"let's play chess". You move by clicking; Claude sees the game and moves through
+the same few tools for every game, and talks as it plays.
+
+A game is a folder with a web page and a short description file. It needs no
+server and no build step, and it runs closed off from the rest of your computer.
+[Making a game for Familiar](docs/games.md) explains the whole contract, with the
+chess game in `games/chess` as the example to copy.
 
 ## Characters
 

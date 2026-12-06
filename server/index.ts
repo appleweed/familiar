@@ -5,6 +5,7 @@
 //   GET  /stt-token  which recogniser the page should use, with a short-lived token for the cloud one
 //   WS   /stt        local speech recognition: the page streams microphone audio, transcripts come back
 //   GET  /asset/…    models, sounds and images the agent has put in the scene
+//   GET  /games/…    the pages of the games that can be played in the window
 //   GET  /…          the built avatar page, when there is one (the desktop app uses this;
 //                    in development Vite serves the page and proxies the rest here)
 import { createReadStream, existsSync, statSync } from 'node:fs';
@@ -12,6 +13,7 @@ import { createServer, type ServerResponse } from 'node:http';
 import { extname, join, normalize, resolve } from 'node:path';
 import { WebSocketServer } from 'ws';
 import { handleAsset } from './assets.js';
+import { handleGames } from './games.js';
 import { Hub } from './hub.js';
 import { handleMcp } from './mcp.js';
 import { handleSttToken, sttSummary } from './stt.js';
@@ -23,6 +25,8 @@ const PORT = Number(process.env.TTS_PORT ?? 8787);
 const PAGE_URL = process.env.AVATAR_PAGE_URL ?? 'http://localhost:5173';
 
 const hub = new Hub(PAGE_URL);
+
+const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
 
 const STATIC_DIR = resolve(process.env.FAMILIAR_STATIC ?? 'dist');
 const MIME: Record<string, string> = {
@@ -57,6 +61,7 @@ const http = createServer((req, res) => {
     handleAsset(req, res, path);
     return;
   }
+  if (handleGames(req, res, path)) return;
   if (handleSettings(req, res, path, new URL(req.url ?? '/', 'http://localhost').searchParams)) return;
   if (path === '/stt-token' && req.method === 'GET') {
     handleSttToken(req, res).catch((err) => {
@@ -81,7 +86,11 @@ hub.attach(avatarWss);
 http.on('upgrade', (req, socket, head) => {
   const path = new URL(req.url ?? '/', 'http://localhost').pathname;
   const wss = path === '/tts' ? ttsWss : path === '/avatar' ? avatarWss : path === '/stt' ? sttWss : null;
-  if (!wss) {
+  // Only the app's own page. A browser lets any site open a socket to this computer, and a game
+  // runs in a frame with no origin of its own: neither may speak, listen or pose as the page.
+  const origin = req.headers.origin;
+  const ours = !origin || LOCAL_ORIGIN.test(origin);
+  if (!wss || !ours) {
     socket.destroy();
     return;
   }

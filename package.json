@@ -53,6 +53,7 @@
       "dist-private/**",
       "electron/**",
       "skills/**",
+      "games/**",
       "package.json"
     ],
     "asar": false,
