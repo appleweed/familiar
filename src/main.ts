@@ -674,6 +674,7 @@ const game: GameFrame = new GameFrame($('#game'), {
     sendLink({ type: 'game-event', text, wake });
   },
   onSave: (text) => sendLink({ type: 'game-save', text }),
+  onSaveRefused: (kilobytes) => sendLink({ type: 'game-save-refused', kilobytes }),
   onExpect: (language) => sendLink({ type: 'game-expect', language }),
   onClosed: () => sendLink({ type: 'game-closed' }),
   onLayout(open) {

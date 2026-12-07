@@ -43,10 +43,10 @@ games/
 ```
 
 The folder must sit directly under `games/` in this repository; a game anywhere
-else is not found. It is picked up the next time the agent lists the games: the
+else is not found. With `npm run dev` it is picked up the next time the agent lists the games: the
 app does not need restarting, and files are never cached, so reopening the game
-loads your latest changes. A packaged build includes every game in `games/` at
-the time it was built.
+loads your latest changes. A built app (`npm run dist`) reads its own copy of
+`games/`, made when it was built: build again to see a new game there.
 
 ### game.json
 
@@ -65,7 +65,7 @@ the time it was built.
 | `description` | One line. The agent reads it when choosing a game to offer. |
 | `entry` | The page to open. Defaults to `index.html`. |
 | `guide` | Given to the agent once, when the game opens. Say how a move is written, what other things it may send as a move (`resign`, `new game`), and how you would like it to play and talk. Up to 4000 characters. |
-| `network` | Optional. Other servers the page may talk to, as origins: `["https://api.example.com", "wss://live.example.com"]`. Without it the page can reach only its own files. |
+| `network` | Optional. Other servers the page may talk to, as origins: `["https://api.example.com", "wss://live.example.com"]`. Without it the page can reach only its own files. Only `https://` and `wss://` origins are taken, eight at most, and they are opened for requests the page makes from script (`fetch`, WebSocket), not for loading images, fonts or scripts. |
 
 ## The page
 
@@ -111,7 +111,7 @@ That is the whole contract:
 | `familiar.report(text)` | Something happened that the agent should answer now | The person moved, or started a game in which the agent goes first, or resigned. The agent is told at once, even while it is waiting for the person to speak. |
 | `familiar.note(text)` | Something happened that needs no answer | The agent is told along with the next thing it hears. |
 | `await familiar.load()` | | What `save` kept last time, or `null`. |
-| `familiar.save(data)` | | Keeps `data` (anything JSON can hold, up to 256 KB) in a file on the person's computer, for a game that should survive closing. [Making an app](apps.md#saving) says more. |
+| `familiar.save(data)` | | Keeps `data` (anything JSON can hold, up to 256 KB as JSON text; more is refused, and `save` throws an Error that says so) in a file on the person's computer, for a game that should survive closing. [Making an app](apps.md#saving) says more. |
 | `familiar.connected` | | `false` when the page is opened by itself in a browser. |
 
 Do not `report` a move that came through `move`: it has already returned what happened.
@@ -191,7 +191,7 @@ to direct the agent to do anything else is not acted on.
 - **The page, in a browser.** Run `npm run dev` and open
   `http://localhost:5173/games/my-game/index.html`. The game runs without
   Familiar, and what it would have reported is written to the console.
-- **With an agent.** Start Familiar, then ask Claude to play your game. It will
+- **With an agent.** Start Familiar with `npm run dev` (or build it again), then ask Claude to play your game. It will
   call `list_games` and `start_game`. Watch what `status` and `move` return in the
   session: if the agent makes a mistake, the fix is usually in that text.
 

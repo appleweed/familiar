@@ -45,7 +45,8 @@ characters/
     my-character.glb      the model
     LICENSE.md            where the model came from and its licence
     tuning.json           optional: adjustments to how it moves, written by Familiar
-    clips/                optional: its own walk and sitting clips
+    clips/                optional: its own walk and sitting clips, used when
+                          character.json names the folder in "animations"
 ```
 
 Familiar looks in `characters/` each time it lists the characters, so a folder
@@ -70,7 +71,7 @@ saved under its name.
 | Field | |
 |---|---|
 | `name` | Required. Shown in the Character list, and told to the agent so it can play the part. |
-| `model` | Required. The model's file name in this folder. It must end in `.glb`. |
+| `model` | Required. The model's file name in this folder. It must end in `.glb`, have no spaces, and be different from every other character's file name (name it after the character, not `model.glb`). |
 | `voice` | The voice the character speaks with unless the person picks another. `provider` is `kokoro` (the free voice that runs on the computer) or `elevenlabs`; `voice` is a voice within it, such as `af_heart` or `am_michael`. Left out, the app's default voice is used. |
 | `walk` | `female` or `male`: which walk clip suits the character. Left out, it is guessed from the file name. |
 | `credit` | The attribution the model's licence asks for. It is shown with the model. |
@@ -96,12 +97,19 @@ the change shows at once, and it is saved here.
 ```
 
 What is kept with the character: the size of its gestures, how much its head
-sways, its walking speed, the cross-fades between its sitting clips, and a
-correction on any bone, standing, walking or seated. A setting that is not in the
-file has its default. Settings for the camera and the stage are not a character's;
-they are kept once, in the `tuning.json` beside Familiar's settings.
+sways, its walking speed, how far its forearms lift when seated, the cross-fades
+between its sitting clips, and a correction on any bone, standing, walking or
+seated. A setting that is not in the file has its default. Settings that are not
+about a body (the camera's moves, how long to wait for an unfinished phrase, how
+things pop into the scene) are not a character's; they are kept once, in the
+`tuning.json` beside Familiar's settings.
 
 Commit the file with the character, so everyone gets it as you tuned it.
+
+One case differs. A character that came inside a built app cannot have its folder
+written to, so changes made to it there are kept in
+`character-tuning/<name>.json` beside Familiar's settings and laid over the file
+it came with. (The README says where "beside Familiar's settings" is.)
 
 ## The model
 
@@ -151,7 +159,7 @@ character there takes the place of one with the same name that came with the app
   the words, the eyes blink, and each expression reads: ask the agent to go through
   happy, surprised, concerned, curious and thinking.
 - **Moving.** Ask the agent to walk left and back, and to sit on a chair (it can
-  bring one in with `show_object`). Watch the feet on the floor and the hands when
+  bring one in with `show_object`; `assets/models/chair.glb` in this repository is made for it). Watch the feet on the floor and the hands when
   seated.
 - **Tuning.** A pose that is slightly off, such as arms through the hips when
   seated, or gestures that reach too far, can be corrected live: the agent's `tune`

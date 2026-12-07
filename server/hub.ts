@@ -7,6 +7,8 @@
 //                  | {type:"stage", op, ...}  objects, effects, sounds and backdrop (see src/stage.ts)
 //                  | {type:"game", op:"open", id, name, url} | {type:"game", op:"close"} | {type:"game", op:"ask", req, what, move?}
 //                  (page -> server: {type:"game-ready"} | {type:"game-reply", req, ok, text} | {type:"game-event", text, wake} | {type:"game-closed"})
+// These are the main messages; the handlers below are the full list (the camera, echo test,
+// character, tuning, a game's saves and the language it expects have their own).
 // Page -> server:  {type:"stage-problem", message} | {type:"panel-closed", side} | {type:"ready"} | {type:"muted", muted} | {type:"heard", text} | {type:"spoke", id, interrupted, error?}
 import { LANGUAGES, type Language } from './g2p/index.js';
 import { conversationLanguage, setLineLanguage, setSecondLanguage } from './language.js';
@@ -14,7 +16,7 @@ import { WebSocket, type WebSocketServer } from 'ws';
 import { tuningOverrides } from './tuning.js';
 import { findCharacter } from './characters.js';
 import { chosenVoice } from './settings.js';
-import { loadSaved, writeSaved, type Kind } from './games.js';
+import { loadSaved, SAVE_MAX, writeSaved, type Kind } from './games.js';
 
 export type PanelSide = 'left' | 'right';
 
@@ -133,7 +135,7 @@ export class Hub {
           type?: string; text?: string; id?: number; interrupted?: boolean; error?: string; muted?: boolean;
           quietMs?: number; firstAudioMs?: number; side?: string; message?: string; partials?: number; finals?: unknown;
           on?: boolean; present?: boolean | null; answer?: boolean; image?: string; character?: string;
-          req?: number; ok?: boolean; wake?: boolean; language?: string | null;
+          req?: number; ok?: boolean; wake?: boolean; language?: string | null; kilobytes?: number;
         };
         try {
           msg = JSON.parse(raw.toString());
@@ -203,7 +205,13 @@ export class Hub {
           }
         } else if (msg.type === 'game-save' && typeof msg.text === 'string' && this.game) {
           // Whatever the page says, it is kept under the name of the game this server opened.
-          if (!writeSaved(this.game, msg.text)) this.problems.push(`${this.game.name} tried to save something that could not be kept.`);
+          if (!writeSaved(this.game, msg.text)) {
+            this.problems.push(`${this.game.name} tried to save its progress and it could not be kept (it was not valid JSON, or was over ${SAVE_MAX / 1024} KB). What it saved before is unchanged, so the latest progress may be lost when it closes.`);
+          }
+        } else if (msg.type === 'game-save-refused' && this.game) {
+          this.problems.push(
+            `${this.game.name} tried to save ${Number(msg.kilobytes) || 'too many'} KB of progress, and a game or app may keep at most ${SAVE_MAX / 1024} KB. Nothing was saved; what it saved before is unchanged, so the latest progress may be lost when it closes. Tell the person.`,
+          );
         } else if (msg.type === 'game-expect' && this.game?.language) {
           // An app can only turn its own declared language on and off.
           setSecondLanguage(msg.language === this.game.language ? this.game.language : undefined);

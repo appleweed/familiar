@@ -57,12 +57,12 @@ taken for English and written down as English words. With `language` set, each
 phrase is heard as that language while the app is open: the person sees `Bonjour.`
 written, not `On sure.` The agent is given the ordinary reading as well when it
 differs, `Bonjour. (otherwise heard as: On sure.)`, and is told what that means;
-your guide need not explain it. The model for this is
-fetched the first time it is needed.
+your guide need not explain it.
 
-Your page knows better than anyone when the second language is coming. Tell
-Familiar as each step begins, and it listens for the second language only then, so
-an answer in the conversation's language is heard and written as usual:
+From the moment the app opens, the second language is expected the whole time.
+Your page knows better than anyone when it is really coming. Tell Familiar as each
+step begins, and it listens for the second language only then, so an answer in the
+conversation's language is heard and written as usual:
 
 ```js
 familiar.expect('fr');   // the next thing they say should be French
@@ -71,6 +71,12 @@ familiar.expect(null);   // back to the conversation's language
 
 The agent still gets both readings while the second language is expected, because
 a learner may say "can we stop?" at any moment.
+
+This is for speech recognition on the person's computer. The cloud recogniser
+works the language out by itself and takes no notice of `language` or `expect`.
+The model is a download of about 600 MB the first time it is wanted, unless the
+build already includes it. A game may set `language` in its `game.json` and call
+`expect` in the same way.
 
 ## The page
 
@@ -116,7 +122,7 @@ a learner may say "can we stop?" at any moment.
 | | |
 |---|---|
 | `await familiar.load()` | What `save` kept last time, or `null` the first time. |
-| `familiar.save(data)` | Keeps `data` for next time. Anything JSON can hold, up to 256 KB. Each call replaces what was kept before. |
+| `familiar.save(data)` | Keeps `data` for next time. Anything JSON can hold, up to 256 KB as JSON text. Each call replaces what was kept before. A save over the limit is refused: `save` throws an Error that says how big it was, nothing is kept, and the earlier save stays. |
 
 ### Saving
 
@@ -175,7 +181,18 @@ agent runs each step and reports `right`, `wrong`, `hint` or `next`. A phrase
 answered correctly moves up one of five boxes and returns after a longer gap; a
 miss sends it back to the first. Progress is saved after every answer.
 
-To teach another language, copy the folder and replace `course.js`.
+To teach another language, copy the folder and change:
+
+- `course.js`: the course itself. Each phrase keeps its target-language text in
+  the field named `fr`, whatever the language, unless you rename it in `tutor.js`
+  and `app.js` as well.
+- `app.json`: `name`, `description`, `language` (`es` or `it`) and the `guide`,
+  which speaks of French throughout.
+- `app.js`: the language code in `SAY` and in `familiar.expect('fr')`, and the
+  word "French" in the instructions it writes for the agent.
+
+Familiar speaks and hears English, Spanish, French and Italian, so those are the
+languages a tutor can teach today.
 
 ## Contributing an app to this repository
 

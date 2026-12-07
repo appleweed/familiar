@@ -8,7 +8,8 @@
 //             and an optional tip for the tutor on what to listen for or explain
 //   roleplay  a scene to act out at the end, using the lesson's phrases
 //
-// To teach another language, copy this folder and replace this file.
+// To teach another language, copy this folder and replace this file, then change the language
+// in app.json and in app.js (docs/apps.md lists the places).
 
 export const COURSE = {
   language: 'French',

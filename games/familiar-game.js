@@ -27,6 +27,9 @@
  * Connects the game to Familiar.
  * @param {Handlers} handlers
  */
+/** The most one game or app may keep, in characters of JSON text. Familiar enforces the same limit. */
+const SAVE_MAX = 256 * 1024;
+
 export function connect(handlers) {
   // Opened by itself in a browser there is no Familiar to talk to: the game still runs,
   // and what it would have reported is written to the console.
@@ -92,12 +95,21 @@ export function connect(handlers) {
     },
     /**
      * Keeps something for next time: progress, a game in play, settings. Anything JSON can
-     * hold, up to 256 KB; each call replaces what was kept before. It is stored in a file on
+     * hold, up to 256 KB as JSON text; each call replaces what was kept before. More than that
+   * is refused: save throws an Error saying so, and what was kept before stays. It is stored in a file on
      * the person's own computer and given back by `load` the next time the page opens.
      * @param {any} data
      */
     save(data) {
-      post({ type: 'save', text: JSON.stringify(data) });
+      const text = JSON.stringify(data);
+      if (text === undefined) throw new Error('Nothing was saved: save() needs something JSON can hold, such as an object.');
+      if (text.length > SAVE_MAX) {
+        throw new Error(
+          `Nothing was saved: this is ${Math.ceil(text.length / 1024)} KB and Familiar keeps at most ${SAVE_MAX / 1024} KB for one game or app. ` +
+            'What was saved before is unchanged. Save less: keep the record itself and drop what can be worked out again.',
+        );
+      }
+      post({ type: 'save', text });
     },
     /**
      * For an app that names a second `language` in its app.json: says whether the person's

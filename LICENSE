@@ -25,7 +25,7 @@ SOFTWARE.
 Some files in this repository are the work of others and keep their own
 licences, stated in a LICENSE.md beside them:
 
-- public/models/rain.glb: Rain Rig (CC) Blender Foundation | studio.blender.org,
-  CC BY 4.0. See public/models/LICENSE.md.
+- characters/rain/rain.glb: Rain Rig (CC) Blender Foundation | studio.blender.org,
+  CC BY 4.0. See characters/rain/LICENSE.md.
 - public/animations/*.glb: CC0 1.0, from Mesh2Motion and Quaternius.
   See public/animations/LICENSE.md.

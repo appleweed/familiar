@@ -102,7 +102,7 @@ const seconds = new Map<Language, Promise<Recognizer>>();
 const loaded = new Map<Language, Recognizer>();
 
 /** The recogniser that reads everything as one given language. Loaded when first wanted (about 375 MB on disk). */
-function loadSecond(language: Language): Promise<Recognizer> {
+export function loadSecondLanguage(language: Language): Promise<Recognizer> {
   let job = seconds.get(language);
   if (!job) {
     job = (async () => {
@@ -134,11 +134,11 @@ function loadSecond(language: Language): Promise<Recognizer> {
 
 // Get it ready when an app asks for it, not at the first phrase. Only once local listening is in use.
 onSecondLanguage((language) => {
-  if (engine) void loadSecond(language).catch(() => undefined);
+  if (engine) void loadSecondLanguage(language).catch(() => undefined);
 });
 onConversationLanguage(() => {
   const language = expectedLanguage();
-  if (engine && language) void loadSecond(language).catch(() => undefined);
+  if (engine && language) void loadSecondLanguage(language).catch(() => undefined);
 });
 
 /** The same words, whatever the capitals, accents and punctuation. */
@@ -155,7 +155,7 @@ async function transcribeBoth(e: Engine, samples: Float32Array): Promise<string>
   const [text, other] = await Promise.all([
     transcribe(e.recognizer, samples),
     language
-      ? loadSecond(language)
+      ? loadSecondLanguage(language)
           .then((r) => transcribe(r, samples))
           .catch((err) => (console.error('[ears] second reading:', err instanceof Error ? err.message : err), ''))
       : '',
@@ -209,7 +209,7 @@ export function attachLocalStt(wss: WebSocketServer): void {
       }
       if (closed) return;
       const expected = expectedLanguage();
-      if (expected) void loadSecond(expected).catch(() => undefined);
+      if (expected) void loadSecondLanguage(expected).catch(() => undefined);
       const vad = new e.sherpa.Vad(
         {
           sileroVad: { model: e.vadFile, threshold: 0.5, minSpeechDuration: 0.2, minSilenceDuration: SILENCE_SECS, windowSize: 512, maxSpeechDuration: 25 },

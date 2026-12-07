@@ -1,4 +1,5 @@
-// MCP endpoint: exposes the avatar to any agent as two tools, speak and listen.
+// MCP endpoint: exposes the avatar to any agent as tools (speak and listen first, then
+// panels, the scene, the character, games and apps, and settings) and as a skill.
 // Stateless: every HTTP request gets its own server and transport, and the
 // shared conversation state lives in the Hub.
 import { chooseLanguage, statusReport } from './settings.js';
@@ -24,16 +25,17 @@ import { kokoroVoices } from './tts-kokoro.js';
 const EXPRESSIONS = ['neutral', 'happy', 'surprised', 'concerned', 'curious', 'thinking'] as const;
 
 // Mirror PLACES and EFFECTS in src/stage.ts.
-const PLACES = ['left', 'right', 'front', 'behind-left', 'behind-right'] as const;
+const PLACES = ['left', 'right', 'front', 'back-left', 'back-right'] as const;
 const EFFECTS = ['sparkles', 'confetti', 'smoke', 'fire', 'burst'] as const;
 const SIZES = { small: 0.22, medium: 0.36, large: 0.55 } as const;
 // Floor spots for objects that stand in the room, in metres: x to the viewer's right, z toward the viewer.
 // The character starts at 0,0 and walks to left (-1.4), right (1.4) and back (z -1.8).
 const FLOOR_SPOTS: Record<string, [number, number]> = {
   left: [-0.95, -0.35], right: [0.95, -0.35], front: [0, 0.9], back: [0, -1.6],
-  'back-left': [-1.4, -1.6], 'back-right': [1.4, -1.6], 'behind-left': [-1.4, -1.6], 'behind-right': [1.4, -1.6],
+  'back-left': [-1.4, -1.6], 'back-right': [1.4, -1.6],
 };
-const DISPLAY_PLACE: Record<string, (typeof PLACES)[number]> = { back: 'behind-right', 'back-left': 'behind-left', 'back-right': 'behind-right' };
+// A displayed object floats beside the character, where there is no middle of the back.
+const DISPLAY_PLACE: Record<string, (typeof PLACES)[number]> = { back: 'back-right' };
 
 // Kept under a minute so one call stays inside typical MCP tool time limits.
 const DEFAULT_WAIT_SECONDS = 45;
@@ -562,7 +564,7 @@ async function buildServer(hub: Hub): Promise<McpServer> {
     {
       title: 'Change the character',
       description:
-        'Swaps the character on screen for another of the built-in ones: ' +
+        'Swaps the character on screen for another of those installed: ' +
         listCharacters().map((c) => `"${c.id}" (${c.name})`).join(', ') +
         '. The new character starts standing in the middle, so anything it was sitting on or walking to is forgotten. ' +
         'The choice is remembered for next time. Use it when the person asks for a different character or avatar.',
@@ -656,10 +658,10 @@ async function buildServer(hub: Hub): Promise<McpServer> {
     {
       title: 'Change how speech is recognised',
       description:
-        'Switches speech recognition between "local" (a free model running on this computer, no account) and ' +
+        'Switches speech recognition between "local" (free models running on this computer, no account) and ' +
         '"elevenlabs" (the cloud service). "default" goes back to what the app is set up with. Both follow one ' +
         'speaker when several people are talking. The local one takes a few seconds to load the first time, and ' +
-        'downloads its model (about 640 MB) the very first time.',
+        'downloads its model (about 640 MB) the very first time; hearing a language other than English needs a second one (about 600 MB), fetched when first wanted.',
       inputSchema: { provider: z.enum(['local', 'elevenlabs', 'default']).describe('Which recogniser.') },
     },
     async ({ provider }) => {
@@ -806,7 +808,7 @@ async function buildServer(hub: Hub): Promise<McpServer> {
           .string()
           .max(40)
           .optional()
-          .describe('Where: the name of an object you showed, a place (left, right, front, behind-left, behind-right), "above", or "character" (default).'),
+          .describe('Where: the name of an object you showed, a place (left, right, front, back-left, back-right: the same names show_object uses), "above", or "character" (default).'),
         seconds: z.number().min(0.2).max(20).optional().describe('How long it keeps going (default 2). A burst is instant.'),
       },
     },
@@ -899,7 +901,7 @@ async function buildServer(hub: Hub): Promise<McpServer> {
         'Returns one picture from the camera on the avatar page, so you can see the person, what they are holding up ' +
         'or what is around them. Use it when they ask you to look, or when seeing would clearly help; say what you ' +
         'see in a sentence, not a list. The camera is the person\'s to switch on: if it is off this fails, and you can ' +
-        'ask them to press the Camera button. Without calling this you still get short notes of what the camera ' +
+        'ask them to turn it on with the camera button beside the microphone button at the bottom of the window (the same button turns it off). Ask once; it is their choice. Without calling this you still get short notes of what the camera ' +
         'noticed (a smile, a nod, a wave, a thumbs up, pointing, leaving) with what the person says.',
       inputSchema: {},
     },

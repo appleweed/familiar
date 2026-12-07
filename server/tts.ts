@@ -2,8 +2,8 @@
 // sit behind it and speak the same protocol to the page:
 //   elevenlabs  relayed to ElevenLabs' streaming endpoint with the API key attached
 //   kokoro      a local model on the CPU (tts-kokoro.ts): free, no account
-// TTS_PROVIDER in .env picks the default; the page can ask for either one with
-// ?provider= and ?voice= on the socket address.
+// The local voice is the default; the page asks for the one the person chose for the
+// character with ?provider= and ?voice= on the socket address.
 //
 // Page -> server:  {type:"text", text, flush?}   then   {type:"end"}
 // Server -> page:  ElevenLabs messages verbatim ({audio, alignment, isFinal...})

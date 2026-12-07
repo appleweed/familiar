@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import type { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { T } from './tuning';
 
-export const PLACES = ['left', 'right', 'front', 'behind-left', 'behind-right'] as const;
+export const PLACES = ['left', 'right', 'front', 'back-left', 'back-right'] as const;
 export type Place = (typeof PLACES)[number];
 export const EFFECTS = ['sparkles', 'confetti', 'smoke', 'fire', 'burst'] as const;
 export type Effect = (typeof EFFECTS)[number];
@@ -26,8 +26,8 @@ const ANCHORS: Record<Place, { x: number; y: number; z: number }> = {
   left: { x: -0.62, y: -0.12, z: 0.05 },
   right: { x: 0.62, y: -0.12, z: 0.05 },
   front: { x: 0, y: -0.62, z: 0.45 },
-  'behind-left': { x: -0.5, y: 0.1, z: -1.1 },
-  'behind-right': { x: 0.5, y: 0.1, z: -1.1 },
+  'back-left': { x: -0.5, y: 0.1, z: -1.1 },
+  'back-right': { x: 0.5, y: 0.1, z: -1.1 },
 };
 
 interface Prop {

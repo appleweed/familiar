@@ -10,9 +10,10 @@
     "postinstall": "node scripts/copy-decoders.mjs && node scripts/copy-vision.mjs",
     "build:app": "node scripts/build-app.mjs",
     "app": "npm run build:app && electron .",
-    "dist": "node scripts/build-app.mjs && electron-builder --win dir",
-    "dist:official": "node scripts/build-app.mjs --official && electron-builder --win dir",
-    "dist:public": "node scripts/build-app.mjs --public && electron-builder --win dir -c.directories.output=release-public",
+    "dist": "node scripts/build-app.mjs && electron-builder --dir",
+    "dist:official": "node scripts/build-app.mjs --official && electron-builder --dir",
+    "dist:public": "node scripts/build-app.mjs --public && electron-builder --dir -c.directories.output=release-public",
+    "models": "tsx scripts/fetch-models.ts",
     "check:public": "node scripts/check-public.mjs",
     "hooks": "node scripts/install-hooks.mjs"
   },
@@ -20,7 +21,6 @@
     "@mediapipe/tasks-vision": "^1.2.3",
     "@modelcontextprotocol/node": "^2.1.2",
     "@modelcontextprotocol/server": "^2.4.0",
-    "dotenv": "^16.4.5",
     "sherpa-onnx-node": "^2.0.3",
     "three": "^0.170.0",
     "ws": "^8.18.0",
@@ -66,6 +66,16 @@
       ],
       "signAndEditExecutable": true,
       "icon": "build/icon.ico"
+    },
+    "mac": {
+      "target": [
+        "dir"
+      ],
+      "icon": "build/icon.png",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "Familiar listens through the microphone so that you can talk to your agent.",
+        "NSCameraUsageDescription": "With the camera switched on, the character can see you nod, wave or point."
+      }
     },
     "extraResources": [
       {

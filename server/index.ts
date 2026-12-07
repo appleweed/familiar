@@ -1,5 +1,5 @@
-// One local server, three jobs:
-//   POST /mcp     MCP endpoint an agent connects to (speak, listen)
+// One local server for everything the app needs:
+//   POST /mcp     MCP endpoint an agent connects to (see mcp.ts for its tools)
 //   WS   /avatar  control link to the avatar page
 //   WS   /tts     voice proxy the page streams speech through
 //   GET  /stt-token  which recogniser the page should use, with a short-lived token for the cloud one

@@ -35,10 +35,14 @@ Familiar is an independent project. It is not made or endorsed by Anthropic.
 
 ## Requirements
 
-- Windows 10 or 11 for the desktop app (a macOS build is planned)
+- Windows 10 or 11, or macOS. The project is developed and tested on Windows.
+  The same commands build the app on a Mac, but that build has not been tested
+  yet: reports are welcome.
 - [Node.js](https://nodejs.org) 22 or later
 - [Claude Code](https://claude.com/claude-code)
 - A microphone and speakers
+- About 2 GB of free disk space for the speech models, and a connection to
+  download them once
 
 ## Getting started
 
@@ -49,9 +53,25 @@ npm install
 npm run dist
 ```
 
-`npm run dist` builds the desktop app into `release/win-unpacked`. Start the app
-from there. The first time it speaks or listens it downloads the speech models it
-needs, which takes a few minutes.
+`npm run dist` builds the desktop app for the computer you are on, into a folder
+under `release/`: `win-unpacked` on Windows, `mac` or `mac-arm64` on a Mac. Start
+the app from there.
+
+### The speech models
+
+The voice and the speech recognition are models that run on your own computer.
+They are not in the repository: they are fetched from the
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) project's releases and kept
+in `.cache/models`.
+
+- **As you go.** A fresh build has no models in it. The app downloads the voice
+  (about 350 MB) when it starts and the speech recognition (about 640 MB) when it
+  first listens, which takes a few minutes. A third model (about 600 MB to
+  download) is fetched the first time you talk in a language other than English or
+  open the French tutor.
+- **All at once, inside the build.** Run `npm run models` before `npm run dist`.
+  It downloads everything, about 1.4 GB, and the build then carries the models
+  with it and fetches nothing when it runs.
 
 Then, in a terminal:
 
@@ -98,14 +118,21 @@ Familiar: point it at `http://127.0.0.1:8787/mcp`.
 npm run dev
 ```
 
-runs the page and the local server with live reload; open the address it prints.
+runs the page and the local server with live reload. Open the page at
+`http://localhost:5173` (the other address it prints is the local server).
 Other commands:
 
 | Command | What it does |
 |---|---|
 | `npm run typecheck` | Checks the TypeScript |
 | `npm run app` | Builds and runs the desktop app without packaging it |
+| `npm run models` | Downloads all the speech models, so the next build includes them |
 | `npm run dist` | Packages the desktop app into `release/` |
+| `npm run dist:public` | The same, into `release-public/`, leaving out anything that is not in this repository |
+| `npm run check:public` | Checks that nothing private has been committed (maintainers) |
+| `npm run hooks` | Installs a git hook that runs that check before each commit (maintainers) |
+| `node games/chess/rules.test.mjs` | Tests the chess rules |
+| `node apps/french/tutor.test.mjs` | Tests the French course and the tutor's logic |
 
 The page is three.js, the desktop shell is Electron, and Claude Code reaches the
 app through a local MCP server.
@@ -122,8 +149,26 @@ to copy:
 | **Apps** | Something you use together, where the page holds the plan and Claude is its voice. | [Making an app](docs/apps.md) | The French tutor, in `apps/french` |
 
 Each is a folder you drop in: `characters/<name>`, `games/<name>` or
-`apps/<name>`. Familiar finds it; there is no list to edit, no server and no build
-step. Each guide ends with what a contribution to this repository needs.
+`apps/<name>`. Familiar finds it; there is no list to edit and no server to run.
+With `npm run dev` a new folder is found at once. A built app carries its own copy
+of the games and apps, made when it was built, so run `npm run dist` again to see
+a new one there; a new character is found by the built app without rebuilding.
+Each guide ends with what a contribution to this repository needs.
+
+### Where Familiar keeps your things
+
+Settings, saved tuning, apps' saved progress and characters you add all live in
+one folder, called "beside Familiar's settings" in the guides:
+
+- with `npm run dev` or `npm run app`: the project folder
+- a built app inside the project folder (as `npm run dist` leaves it): the project
+  folder too
+- a built app anywhere else: the folder it is in if that holds a `settings.json`
+  or `tuning.json`, and otherwise your user data folder (`%APPDATA%\Familiar` on
+  Windows, `~/Library/Application Support/Familiar` on a Mac)
+
+In it: `settings.json`, `tuning.json`, `app-data/`, `character-tuning/` and your
+own `characters/`.
 
 ### Characters
 
@@ -157,9 +202,22 @@ recorded in a `LICENSE.md` beside the files:
   CC BY 4.0, adapted for this project. See `characters/rain/LICENSE.md`.
 - **Walk and sit animations**: [Mesh2Motion](https://mesh2motion.org), CC0. See
   `public/animations/LICENSE.md`.
-- **Speech**: [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) and the Kokoro
-  voice model, downloaded on first use.
-- **Camera gestures**: MediaPipe.
+- **Room props** in `assets/models` (a chair, a desk and others, for the
+  character to sit on or stand beside): made for this project, MIT. Ask Claude to
+  bring one in.
+- **Speech**: run by [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)
+  (Apache 2.0). The models are not in this repository. They are downloaded from
+  that project's releases, and a build made after `npm run models` includes them:
+  - Voice: [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M), Apache 2.0.
+    Its training audio includes Koniwa `tnc` (CC BY 3.0) and SIWIS (CC BY 4.0).
+  - Speech recognition: [Parakeet TDT 0.6b v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)
+    by NVIDIA, CC BY 4.0.
+  - Recognition in a named language: [Whisper](https://github.com/openai/whisper)
+    small, by OpenAI, MIT.
+  - Telling voices apart: TitaNet-small by NVIDIA, under the
+    [NeMo toolkit's licence](https://github.com/NVIDIA/NeMo/blob/main/LICENSE), Apache 2.0.
+  - Finding where speech starts and stops: [Silero VAD](https://github.com/snakers4/silero-vad), MIT.
+- **Camera gestures**: [MediaPipe](https://github.com/google-ai-edge/mediapipe), Apache 2.0.
 - **Rendering**: [three.js](https://threejs.org).
 
 Claude and Claude Code are trademarks of Anthropic.

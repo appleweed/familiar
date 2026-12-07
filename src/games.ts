@@ -15,6 +15,8 @@ export interface GameEvents {
   onEvent(text: string, wake: boolean): void;
   /** The game asked for something to be kept for next time, as JSON text. */
   onSave(text: string): void;
+  /** The game tried to keep more than is allowed; nothing was kept. */
+  onSaveRefused(kilobytes: number): void;
   /** The app said which language the person's next words will be in: its second language, or null for the conversation's. */
   onExpect(language: string | null): void;
   /** The person closed the game themselves. */
@@ -44,7 +46,11 @@ export class GameFrame {
       if (msg.type === 'hello') {
         this.frame.contentWindow?.postMessage({ familiar: 1, type: 'welcome', saved: this.saved }, '*');
         this.events.onReady();
-      } else if (msg.type === 'save' && typeof msg.text === 'string' && msg.text.length <= SAVE_MAX) this.events.onSave(msg.text);
+      } else if (msg.type === 'save' && typeof msg.text === 'string') {
+        // The page's own link refuses a save that is too big; this is for a page that goes round it.
+        if (msg.text.length <= SAVE_MAX) this.events.onSave(msg.text);
+        else this.events.onSaveRefused(Math.ceil(msg.text.length / 1024));
+      }
       else if (msg.type === 'expect') this.events.onExpect(typeof msg.language === 'string' ? msg.language.slice(0, 8) : null);
       else if (msg.type === 'reply' && typeof msg.req === 'number') this.events.onReply(msg.req, msg.ok === true, text);
       else if (msg.type === 'event' && text.trim()) this.events.onEvent(text, msg.wake === true);
