@@ -45,8 +45,8 @@ Familiar is an independent project. It is not made or endorsed by Anthropic.
 ## Getting started
 
 ```sh
-git clone <this repository>
-cd <its folder>
+git clone https://github.com/appleweed/familiar.git
+cd familiar
 npm install
 npm run dist
 ```
