@@ -29,6 +29,13 @@ let second: Language | undefined;
  */
 export const secondLanguage = (): Language | undefined => (second === conversation ? undefined : second);
 
+/**
+ * The language local recognition should be told to hear, or undefined when it can be left to
+ * work the language out (English, which it does well unaided). What an app expects right now
+ * comes first; otherwise it is the conversation's language.
+ */
+export const expectedLanguage = (): Language | undefined => secondLanguage() ?? (conversation === 'en' ? undefined : conversation);
+
 const secondWatchers: Array<(lang: Language) => void> = [];
 
 /** Calls back when a second language starts being expected: for getting its model ready. */

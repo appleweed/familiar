@@ -18,17 +18,18 @@
 // gives each stretch a speaker label, by comparing voices, so the page can
 // follow one person.
 //
-// A second language: Parakeet works out the language of each stretch by itself and cannot be
-// told what to expect. A single word from a learner ("bonjour", said with an English accent)
-// it takes for English and writes down as English words. So while an app says the person
-// will be speaking another language (a tutor), each stretch is also read by Whisper, which
-// can be told the language, and both readings are passed on: the agent knows which one the
-// person was attempting.
+// Other languages: Parakeet works out the language of each stretch by itself and cannot be
+// told what to expect. A short answer ("oui"), or a learner's word said with an English accent
+// ("bonjour"), it takes for English and writes down as English words. So when the conversation
+// is not in English, or an app says the person is about to speak another language (a tutor),
+// each stretch is also read by Whisper, which can be told the language. That reading is what
+// the person sees; the agent is given Parakeet's as well when the two differ, because people
+// drop back into English without warning.
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { WebSocket, type WebSocketServer } from 'ws';
 import { LANGUAGES, type Language } from './g2p/index.js';
-import { onSecondLanguage, secondLanguage } from './language.js';
+import { expectedLanguage, onConversationLanguage, onSecondLanguage } from './language.js';
 import { MODEL_THREADS, modelFile, modelFolder, sherpa } from './models.js';
 
 const RATE = 16000;
@@ -135,6 +136,10 @@ function loadSecond(language: Language): Promise<Recognizer> {
 onSecondLanguage((language) => {
   if (engine) void loadSecond(language).catch(() => undefined);
 });
+onConversationLanguage(() => {
+  const language = expectedLanguage();
+  if (engine && language) void loadSecond(language).catch(() => undefined);
+});
 
 /** The same words, whatever the capitals, accents and punctuation. */
 const plain = (s: string) => s.normalize('NFD').replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase();
@@ -146,7 +151,7 @@ const plain = (s: string) => s.normalize('NFD').replace(/[^\p{L}\p{N}]+/gu, '').
  * language after all. The page leaves the bracketed part out of what it shows (src/main.ts).
  */
 async function transcribeBoth(e: Engine, samples: Float32Array): Promise<string> {
-  const language = secondLanguage();
+  const language = expectedLanguage();
   const [text, other] = await Promise.all([
     transcribe(e.recognizer, samples),
     language
@@ -203,7 +208,7 @@ export function attachLocalStt(wss: WebSocketServer): void {
         return;
       }
       if (closed) return;
-      const expected = secondLanguage();
+      const expected = expectedLanguage();
       if (expected) void loadSecond(expected).catch(() => undefined);
       const vad = new e.sherpa.Vad(
         {
@@ -281,7 +286,7 @@ export function attachLocalStt(wss: WebSocketServer): void {
         // The last fifteen seconds are plenty for showing progress.
         const audio = concat(ongoing, ongoingLength).slice(-RATE * 15);
         // The words appearing as the person speaks are in the language expected of them.
-        const expected = secondLanguage();
+        const expected = expectedLanguage();
         transcribe((expected && loaded.get(expected)) || e.recognizer, audio)
           .then((text) => {
             if (text && wasSpeaking && !closed) send({ message_type: 'partial_transcript', text });
