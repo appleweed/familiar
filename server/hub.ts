@@ -9,7 +9,7 @@
 //                  (page -> server: {type:"game-ready"} | {type:"game-reply", req, ok, text} | {type:"game-event", text, wake} | {type:"game-closed"})
 // Page -> server:  {type:"stage-problem", message} | {type:"panel-closed", side} | {type:"ready"} | {type:"muted", muted} | {type:"heard", text} | {type:"spoke", id, interrupted, error?}
 import { LANGUAGES, type Language } from './g2p/index.js';
-import { conversationLanguage, setLineLanguage } from './language.js';
+import { conversationLanguage, setLineLanguage, setSecondLanguage } from './language.js';
 import { WebSocket, type WebSocketServer } from 'ws';
 import { tuningOverrides } from './tuning.js';
 import { findCharacter } from './characters.js';
@@ -51,6 +51,8 @@ export interface OpenGame {
   id: string;
   name: string;
   url: string;
+  /** A language the person speaks in it besides the conversation's. */
+  language?: Language;
 }
 
 /** What a game answered: its text, and whether it took the move or question. */
@@ -131,7 +133,7 @@ export class Hub {
           type?: string; text?: string; id?: number; interrupted?: boolean; error?: string; muted?: boolean;
           quietMs?: number; firstAudioMs?: number; side?: string; message?: string; partials?: number; finals?: unknown;
           on?: boolean; present?: boolean | null; answer?: boolean; image?: string; character?: string;
-          req?: number; ok?: boolean; wake?: boolean;
+          req?: number; ok?: boolean; wake?: boolean; language?: string | null;
         };
         try {
           msg = JSON.parse(raw.toString());
@@ -202,6 +204,9 @@ export class Hub {
         } else if (msg.type === 'game-save' && typeof msg.text === 'string' && this.game) {
           // Whatever the page says, it is kept under the name of the game this server opened.
           if (!writeSaved(this.game, msg.text)) this.problems.push(`${this.game.name} tried to save something that could not be kept.`);
+        } else if (msg.type === 'game-expect' && this.game?.language) {
+          // An app can only turn its own declared language on and off.
+          setSecondLanguage(msg.language === this.game.language ? this.game.language : undefined);
         } else if (msg.type === 'game-closed') {
           if (this.game) this.record('game', `The person closed ${this.game.name}.`, this.game.name);
           this.dropGame();
@@ -418,6 +423,7 @@ export class Hub {
 
   private dropGame(): void {
     this.game = null;
+    setSecondLanguage(undefined);
     this.gameReady = false;
     this.gameWaits = false;
     for (const pending of this.gameAsks.values()) pending({ ok: false, text: 'The game was closed.' });
@@ -429,6 +435,7 @@ export class Hub {
     this.requireOpenPage();
     this.dropGame();
     this.game = game;
+    setSecondLanguage(game.language);
     this.send({ type: 'game', op: 'open', ...game, saved: loadSaved(game) });
     await new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {

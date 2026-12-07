@@ -12,6 +12,7 @@ import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, ren
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isLanguage, type Language } from './g2p/index.js';
 
 export type Kind = 'game' | 'app';
 
@@ -28,6 +29,8 @@ export interface Game {
   entry: string;
   /** Other servers the page may talk to, as origins. With none it can reach only its own files. */
   network: string[];
+  /** A language the person speaks in it besides the conversation's: what a tutor teaches. */
+  language?: Language;
   dir: string;
 }
 
@@ -54,6 +57,7 @@ function readGame(kind: Kind, dir: string, id: string): Game | undefined {
       description: words(about.description, 300),
       guide: words(about.guide, 4000),
       entry,
+      language: isLanguage(about.language) ? about.language : undefined,
       network: Array.isArray(about.network) ? about.network.filter((o): o is string => typeof o === 'string' && ORIGIN.test(o)).slice(0, 8) : [],
       dir,
     };

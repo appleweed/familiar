@@ -21,6 +21,27 @@ export function setConversationLanguage(lang: Language): void {
   for (const watch of watchers) watch(lang);
 }
 
+let second: Language | undefined;
+
+/**
+ * A language the person is expected to speak now and then besides the conversation's: the one
+ * an open app teaches. Local recognition gives a second reading of each phrase in it.
+ */
+export const secondLanguage = (): Language | undefined => (second === conversation ? undefined : second);
+
+const secondWatchers: Array<(lang: Language) => void> = [];
+
+/** Calls back when a second language starts being expected: for getting its model ready. */
+export function onSecondLanguage(watch: (lang: Language) => void): void {
+  secondWatchers.push(watch);
+}
+
+export function setSecondLanguage(lang: Language | undefined): void {
+  second = lang;
+  const now = secondLanguage();
+  if (now) for (const watch of secondWatchers) watch(now);
+}
+
 /** The language for the line about to be spoken. */
 export const speakingLanguage = (): Language => nextLine ?? conversation;
 

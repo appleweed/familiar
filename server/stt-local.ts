@@ -17,8 +17,18 @@
 // transcribed every half second for the interim text. A speaker model then
 // gives each stretch a speaker label, by comparing voices, so the page can
 // follow one person.
+//
+// A second language: Parakeet works out the language of each stretch by itself and cannot be
+// told what to expect. A single word from a learner ("bonjour", said with an English accent)
+// it takes for English and writes down as English words. So while an app says the person
+// will be speaking another language (a tutor), each stretch is also read by Whisper, which
+// can be told the language, and both readings are passed on: the agent knows which one the
+// person was attempting.
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { WebSocket, type WebSocketServer } from 'ws';
+import { LANGUAGES, type Language } from './g2p/index.js';
+import { onSecondLanguage, secondLanguage } from './language.js';
 import { MODEL_THREADS, modelFile, modelFolder, sherpa } from './models.js';
 
 const RATE = 16000;
@@ -77,10 +87,76 @@ export function loadLocalStt(): Promise<Engine> {
   return engine;
 }
 
-async function transcribe(e: Engine, samples: Float32Array): Promise<string> {
-  const stream = e.recognizer.createStream();
+type Recognizer = Engine['recognizer'];
+
+async function transcribe(recognizer: Recognizer, samples: Float32Array): Promise<string> {
+  const stream = recognizer.createStream();
   stream.acceptWaveform({ samples, sampleRate: RATE });
-  return (await e.recognizer.decodeAsync(stream)).text.trim();
+  return (await recognizer.decodeAsync(stream)).text.trim();
+}
+
+const WHISPER = 'sherpa-onnx-whisper-small';
+const seconds = new Map<Language, Promise<Recognizer>>();
+/** Those that have finished loading: the interim text uses one only when it is there already. */
+const loaded = new Map<Language, Recognizer>();
+
+/** The recogniser that reads everything as one given language. Loaded when first wanted (about 375 MB on disk). */
+function loadSecond(language: Language): Promise<Recognizer> {
+  let job = seconds.get(language);
+  if (!job) {
+    job = (async () => {
+      const started = Date.now();
+      const dir = await modelFolder('asr-models', WHISPER, 'small-tokens.txt', 'the model for hearing a second language, about 600 MB');
+      // The archive also holds a larger copy of the model that is not used.
+      for (const spare of ['small-encoder.onnx', 'small-decoder.onnx', 'test_wavs']) rmSync(join(dir, spare), { recursive: true, force: true });
+      const recognizer = await sherpa.OfflineRecognizer.createAsync({
+        featConfig: { sampleRate: RATE, featureDim: 80 },
+        modelConfig: {
+          whisper: { encoder: join(dir, 'small-encoder.int8.onnx'), decoder: join(dir, 'small-decoder.int8.onnx'), language, task: 'transcribe' },
+          tokens: join(dir, 'small-tokens.txt'),
+          numThreads: MODEL_THREADS,
+          provider: 'cpu',
+        },
+      });
+      console.log(`[ears] ready to hear ${LANGUAGES[language]} as well, in ${((Date.now() - started) / 1000).toFixed(1)}s`);
+      loaded.set(language, recognizer);
+      return recognizer;
+    })();
+    seconds.set(language, job);
+    job.catch((err) => {
+      console.error('[ears] second language:', err instanceof Error ? err.message : err);
+      seconds.delete(language);
+    });
+  }
+  return job;
+}
+
+// Get it ready when an app asks for it, not at the first phrase. Only once local listening is in use.
+onSecondLanguage((language) => {
+  if (engine) void loadSecond(language).catch(() => undefined);
+});
+
+/** The same words, whatever the capitals, accents and punctuation. */
+const plain = (s: string) => s.normalize('NFD').replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase();
+
+/**
+ * What was said. While a second language is expected, the reading in that language comes first,
+ * as what the person most likely meant and what they see written; the ordinary reading follows
+ * in brackets when it differs, for the agent, because they may have spoken the conversation's
+ * language after all. The page leaves the bracketed part out of what it shows (src/main.ts).
+ */
+async function transcribeBoth(e: Engine, samples: Float32Array): Promise<string> {
+  const language = secondLanguage();
+  const [text, other] = await Promise.all([
+    transcribe(e.recognizer, samples),
+    language
+      ? loadSecond(language)
+          .then((r) => transcribe(r, samples))
+          .catch((err) => (console.error('[ears] second reading:', err instanceof Error ? err.message : err), ''))
+      : '',
+  ]);
+  if (!text || !language || !other || plain(other) === plain(text)) return text;
+  return `${other} (otherwise heard as: ${text})`;
 }
 
 function voicePrint(e: Engine, samples: Float32Array, spokenSecs: number): Float32Array | undefined {
@@ -127,6 +203,8 @@ export function attachLocalStt(wss: WebSocketServer): void {
         return;
       }
       if (closed) return;
+      const expected = secondLanguage();
+      if (expected) void loadSecond(expected).catch(() => undefined);
       const vad = new e.sherpa.Vad(
         {
           sileroVad: { model: e.vadFile, threshold: 0.5, minSpeechDuration: 0.2, minSilenceDuration: SILENCE_SECS, windowSize: 512, maxSpeechDuration: 25 },
@@ -186,7 +264,7 @@ export function attachLocalStt(wss: WebSocketServer): void {
         const index = segment++;
         chain = chain
           .then(async () => {
-            const text = await transcribe(e, samples);
+            const text = await transcribeBoth(e, samples);
             if (!text || closed) return;
             send({ message_type: 'committed_transcript', text, segment_index: index });
             const speaker = label(voicePrint(e, samples, spokenSecs), spokenSecs);
@@ -202,7 +280,9 @@ export function attachLocalStt(wss: WebSocketServer): void {
         lastInterim = Date.now();
         // The last fifteen seconds are plenty for showing progress.
         const audio = concat(ongoing, ongoingLength).slice(-RATE * 15);
-        transcribe(e, audio)
+        // The words appearing as the person speaks are in the language expected of them.
+        const expected = secondLanguage();
+        transcribe((expected && loaded.get(expected)) || e.recognizer, audio)
           .then((text) => {
             if (text && wasSpeaking && !closed) send({ message_type: 'partial_transcript', text });
           })

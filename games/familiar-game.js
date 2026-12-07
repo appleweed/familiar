@@ -99,5 +99,14 @@ export function connect(handlers) {
     save(data) {
       post({ type: 'save', text: JSON.stringify(data) });
     },
+    /**
+     * For an app that names a second `language` in its app.json: says whether the person's
+     * next words are expected in that language (pass its code, such as 'fr') or in the
+     * conversation's (pass null). Until it is called, the second language is expected throughout.
+     * @param {string | null} language
+     */
+    expect(language) {
+      post({ type: 'expect', language: language ? String(language) : null });
+    },
   };
 }

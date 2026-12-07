@@ -217,7 +217,15 @@ const familiar = connect({ status: brief, action: act });
 // ---------------------------------------------------------------------------
 // What the learner sees. Drawn from the state, every time.
 
+/** True when the learner's next words should be French: Familiar then listens for French as well. */
+function wantsFrench() {
+  if (!session) return false;
+  const type = step().type;
+  return type === 'learn' || type === 'recall' || type === 'roleplay' || (type === 'listen' && session.revealed);
+}
+
 function draw() {
+  familiar.expect(wantsFrench() ? 'fr' : null);
   const view = $('view');
   if (!session) return drawHome(view);
   const s = step();

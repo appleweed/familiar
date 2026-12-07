@@ -530,7 +530,8 @@ const earsHandlers: EarsHandlers = {
       echoProbe.finals.push(text);
       return;
     }
-    caption('You', text);
+    // The agent is also given the other reading of a phrase heard in two languages; the person is not shown it.
+    caption('You', text.replace(/ \(otherwise heard as: .*?\)(?= |$)/g, ''));
     lastSpeechAt = performance.now();
     // quietMs: how long recognition waited after the last word before calling the phrase finished.
     const quietMs = lastPartialAt ? Math.round(performance.now() - lastPartialAt) : undefined;
@@ -673,6 +674,7 @@ const game: GameFrame = new GameFrame($('#game'), {
     sendLink({ type: 'game-event', text, wake });
   },
   onSave: (text) => sendLink({ type: 'game-save', text }),
+  onExpect: (language) => sendLink({ type: 'game-expect', language }),
   onClosed: () => sendLink({ type: 'game-closed' }),
   onLayout(open) {
     // The character keeps the part of the window the game leaves free.

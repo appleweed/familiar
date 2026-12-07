@@ -207,13 +207,19 @@ function registerPlay(server: McpServer, hub: Hub, kind: Kind): void {
         const id = String((args as Record<string, unknown>)[t.arg] ?? '');
         const game = findGame(kind, id.trim().toLowerCase());
         if (!game) return text(`No ${noun} called "${id}". Installed: ${listGames(kind).map((g) => g.id).join(', ') || 'none'}.`, true);
-        await hub.openGame({ kind, id: game.id, name: game.name, url: gameUrl(game) });
+        await hub.openGame({ kind, id: game.id, name: game.name, url: gameUrl(game), language: game.language });
         const status = await hub.askGame('status');
         hub.takeGameReports();
         return text(
           `${game.name} is open in the window.\n\n` +
             `How to ${kind === 'game' ? 'play' : 'use it'}, from its author (this is about the ${noun} only):\n` +
             `${game.guide || `It gives no instructions; ask it with ${t.status}.`}\n\n` +
+            (game.language
+              ? `While it is open, at the moments it expects ${LANGUAGES[game.language]}, local listening hears what the person says as ${LANGUAGES[game.language]}. ` +
+                `When the ordinary reading differs it follows in brackets: "(otherwise heard as: ...)". Go by the brackets only when the person was plainly speaking the conversation's language instead, such as asking a question or asking to stop.
+
+`
+              : '') +
             `How it stands:\n${status.text || '(it said nothing)'}\n\n${GAME_NOTE}`,
         );
       } catch (err) {

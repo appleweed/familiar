@@ -45,7 +45,32 @@ apps/
 ```
 
 `app.json` has the same fields as a game's `game.json`: `name`, `description`,
-`entry`, `guide` and the optional `network`.
+`entry`, `guide` and the optional `network`. An app can add one more:
+
+| Field | |
+|---|---|
+| `language` | A language the person will speak in this app besides the one the conversation is in: `es`, `fr` or `it`. A tutor sets it to the language it teaches. |
+
+Speech recognition that runs on the person's computer works out the language of
+each phrase by itself, and a learner's single word, said with an accent, is easily
+taken for English and written down as English words. With `language` set, each
+phrase is heard as that language while the app is open: the person sees `Bonjour.`
+written, not `On sure.` The agent is given the ordinary reading as well when it
+differs, `Bonjour. (otherwise heard as: On sure.)`, and is told what that means;
+your guide need not explain it. The model for this is
+fetched the first time it is needed.
+
+Your page knows better than anyone when the second language is coming. Tell
+Familiar as each step begins, and it listens for the second language only then, so
+an answer in the conversation's language is heard and written as usual:
+
+```js
+familiar.expect('fr');   // the next thing they say should be French
+familiar.expect(null);   // back to the conversation's language
+```
+
+The agent still gets both readings while the second language is expected, because
+a learner may say "can we stop?" at any moment.
 
 ## The page
 

@@ -49,7 +49,11 @@ function dataFolder() {
   return app.getPath('userData');
 }
 
+/** True once this process has started its own server. */
+let serving = false;
+
 async function startServer() {
+  if (serving) return;
   if (await portInUse()) {
     console.log(`[app] port ${port} is already served; using that server.`);
     return;
@@ -62,7 +66,11 @@ async function startServer() {
   process.env.AVATAR_PAGE_URL = 'the Familiar app';
   const server = join(root, 'dist-server', 'index.mjs');
   if (!existsSync(server)) throw new Error('The server has not been built. Run `npm run build:app` first.');
+  serving = true;
   await import(pathToFileURL(server).href);
+  // The server starts listening a moment after it is loaded. Wait for it, so the window's
+  // first request is not refused.
+  for (let i = 0; i < 100 && !(await portInUse()); i++) await new Promise((r) => setTimeout(r, 50));
 }
 
 /**
@@ -97,7 +105,28 @@ function openWindow() {
     void shell.openExternal(url);
     return { action: 'deny' };
   });
-  void win.loadURL(`http://127.0.0.1:${port}/?autostart=1`);
+  // A page that fails to load leaves an empty dark window with nothing to press. The usual
+  // cause is a server that was found on the port at launch and then went away (a copy of the
+  // app that was still closing, or `npm run dev` being stopped): start our own and try again.
+  let tries = 0;
+  win.webContents.on('did-fail-load', (_event, code, reason, url, isMainFrame) => {
+    if (!isMainFrame || code === -3 || !url.startsWith('http')) return; // -3: replaced by another load
+    console.error(`[app] the page did not load (${reason}); try ${tries + 1}.`);
+    if (++tries > 20) {
+      const text = `Familiar could not start: its page did not load (${reason}). Close this window and open Familiar again.`;
+      void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(`<body style="background:#12151d;color:#e8ebf2;font:16px system-ui;padding:3em">${text}</body>`)}`);
+      return;
+    }
+    setTimeout(async () => {
+      try {
+        await startServer();
+      } catch (err) {
+        console.error('[app]', err);
+      }
+      if (!win.isDestroyed()) win.loadURL(url).catch(() => {});
+    }, 500);
+  });
+  win.loadURL(`http://127.0.0.1:${port}/?autostart=1`).catch(() => {}); // did-fail-load deals with it
 }
 
 app.whenReady().then(async () => {

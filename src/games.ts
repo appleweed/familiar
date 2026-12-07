@@ -15,6 +15,8 @@ export interface GameEvents {
   onEvent(text: string, wake: boolean): void;
   /** The game asked for something to be kept for next time, as JSON text. */
   onSave(text: string): void;
+  /** The app said which language the person's next words will be in: its second language, or null for the conversation's. */
+  onExpect(language: string | null): void;
   /** The person closed the game themselves. */
   onClosed(): void;
   /** The game opened or closed, so the rest of the page can make room. */
@@ -36,13 +38,14 @@ export class GameFrame {
     window.addEventListener('message', (e) => {
       // Only the game in the frame is listened to, and only messages of the agreed shape.
       if (!this.frame || e.source !== this.frame.contentWindow) return;
-      const msg = e.data as { familiar?: unknown; type?: unknown; req?: unknown; ok?: unknown; text?: unknown; wake?: unknown } | null;
+      const msg = e.data as { familiar?: unknown; type?: unknown; req?: unknown; ok?: unknown; text?: unknown; wake?: unknown; language?: unknown } | null;
       if (!msg || msg.familiar !== 1) return;
       const text = typeof msg.text === 'string' ? msg.text.slice(0, TEXT_MAX) : '';
       if (msg.type === 'hello') {
         this.frame.contentWindow?.postMessage({ familiar: 1, type: 'welcome', saved: this.saved }, '*');
         this.events.onReady();
       } else if (msg.type === 'save' && typeof msg.text === 'string' && msg.text.length <= SAVE_MAX) this.events.onSave(msg.text);
+      else if (msg.type === 'expect') this.events.onExpect(typeof msg.language === 'string' ? msg.language.slice(0, 8) : null);
       else if (msg.type === 'reply' && typeof msg.req === 'number') this.events.onReply(msg.req, msg.ok === true, text);
       else if (msg.type === 'event' && text.trim()) this.events.onEvent(text, msg.wake === true);
     });
