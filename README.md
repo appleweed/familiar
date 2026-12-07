@@ -202,6 +202,11 @@ decides what comes next and when an old phrase is due again. Your progress is ke
 in a file on your own computer. [Making an app](docs/apps.md) explains how to
 build one.
 
+## Supporting Familiar
+
+Familiar is free and open source. If you would like to support its development,
+you can do so on [Patreon](https://www.patreon.com/cw/AgentDisco).
+
 ## Credits and licences
 
 The code is under the [MIT licence](LICENSE). Assets have their own terms, each
