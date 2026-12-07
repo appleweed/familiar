@@ -61,6 +61,10 @@ camera to an app with no signature at all. The first time the app listens, macOS
 asks for the microphone; allow it. If it was refused, turn it on under System
 Settings, Privacy & Security, Microphone.
 
+Keep the project out of a folder that iCloud Drive syncs (Desktop and Documents
+often are). iCloud adds its own data to the app as it is built, and signing then
+fails with "resource fork, Finder information, or similar detritus not allowed".
+
 ### The speech models
 
 The voice and the speech recognition are models that run on your own computer.
