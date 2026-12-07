@@ -32,11 +32,14 @@
     "@types/ws": "^8.5.13",
     "concurrently": "^9.1.0",
     "electron": "^45.5.0",
-    "electron-builder": "^26.18.0",
+    "electron-builder": "27.0.0-alpha.17",
     "esbuild": "^0.28.0",
     "tsx": "^4.19.2",
     "typescript": "^5.6.3",
-    "vite": "^5.4.11"
+    "vite": "^8.4.1"
+  },
+  "overrides": {
+    "tar": "^8.1.5"
   },
   "main": "electron/main.mjs",
   "description": "Talk with a coding agent through an animated character",
@@ -47,24 +50,11 @@
     "directories": {
       "output": "release"
     },
-    "files": [
-      "dist/**",
-      "dist-server/**",
-      "dist-private/**",
-      "electron/**",
-      "skills/**",
-      "characters/**",
-      "games/**",
-      "apps/**",
-      "package.json"
-    ],
     "asar": false,
-    "npmRebuild": false,
     "win": {
       "target": [
         "dir"
       ],
-      "signAndEditExecutable": true,
       "icon": "build/icon.ico"
     },
     "mac": {
@@ -75,25 +65,46 @@
       "extendInfo": {
         "NSMicrophoneUsageDescription": "Familiar listens through the microphone so that you can talk to your agent.",
         "NSCameraUsageDescription": "With the camera switched on, the character can see you nod, wave or point."
+      },
+      "sign": {
+        "identity": "-"
       }
     },
-    "extraResources": [
-      {
-        "from": ".cache/models/sherpa",
-        "to": "models/sherpa",
-        "filter": [
-          "**/*",
-          "!**/test_wavs/**",
-          "!**/espeak-ng-data/**",
-          "!**/*.tar.bz2",
-          "!**/*.part"
-        ]
-      }
-    ],
     "electronFuses": {
       "runAsNode": false,
       "enableNodeOptionsEnvironmentVariable": false,
       "enableNodeCliInspectArguments": false
+    },
+    "nativeModules": {
+      "npmRebuild": false
+    },
+    "fileOptions": {
+      "files": [
+        "dist/**",
+        "dist-server/**",
+        "dist-private/**",
+        "!dist-private/native/*.node",
+        "dist-private/native/${platform}-${arch}.node",
+        "electron/**",
+        "skills/**",
+        "characters/**",
+        "games/**",
+        "apps/**",
+        "package.json"
+      ],
+      "extraResources": [
+        {
+          "from": ".cache/models/sherpa",
+          "to": "models/sherpa",
+          "filter": [
+            "**/*",
+            "!**/test_wavs/**",
+            "!**/espeak-ng-data/**",
+            "!**/*.tar.bz2",
+            "!**/*.part"
+          ]
+        }
+      ]
     }
   }
 }

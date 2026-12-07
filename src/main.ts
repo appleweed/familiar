@@ -5,6 +5,7 @@ import { Ears, type EarsHandlers, type Listener } from './ears';
 import { Eyes } from './eyes';
 import { Locomotion } from './locomotion';
 import { Posture } from './posture';
+import { Quality } from './quality';
 import { ScribeEars } from './ears-scribe';
 import { Panels, type Side } from './panels';
 import { GameFrame } from './games';
@@ -844,9 +845,20 @@ const PONDER_AFTER_SECONDS = 2.5;
 let busySince = 0;
 const headAt = new THREE.Vector3();
 scene.add(thought.sprite);
+const quality = new Quality(renderer.getPixelRatio());
 renderer.setAnimationLoop(() => {
   const dt = clock.getDelta();
   now = clock.elapsedTime;
+  // A graphics chip that cannot keep up gets fewer pixels to draw, then a coarser shadow.
+  const step = document.hidden ? null : quality.sample(dt);
+  if (step && 'pixelRatio' in step) {
+    renderer.setPixelRatio(step.pixelRatio);
+    resize();
+  } else if (step) {
+    key.shadow.mapSize.set(step.shadowSize, step.shadowSize);
+    key.shadow.map?.dispose();
+    key.shadow.map = null;
+  }
   ghost?.update(now, dt);
   eyes.update();
   face.setViewer(eyes.viewerX, eyes.viewerY, speaker.playing ? 0 : eyes.smile);

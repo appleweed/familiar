@@ -4,10 +4,9 @@
 
 # Familiar
 
-Familiar gives Claude Code a body. An animated character on your desktop speaks
-Claude's replies aloud, listens to you through the microphone, and acts out the
-conversation: it gestures, walks, sits, and puts things on screen for you to look at.
-You talk; the work still happens in your Claude Code session.
+Familiar is a character interface for Claude Code and any other agent that can use the Model Context Protocol (MCP). 
+Claude can see and hear you, respond to your voice and gestures, and carry on a conversation in a more natural, familiar manner.
+Use Familiar to interact with Claude the way you interact with friends, family and coworkers.
 
 Familiar is an independent project. It is not made or endorsed by Anthropic.
 
@@ -35,9 +34,8 @@ Familiar is an independent project. It is not made or endorsed by Anthropic.
 
 ## Requirements
 
-- Windows 10 or 11, or macOS. The project is developed and tested on Windows.
-  The same commands build the app on a Mac, but that build has not been tested
-  yet: reports are welcome.
+- Windows 10 or 11, or macOS. The same commands build the app on both. It is
+  developed on Windows and tested on a Mac.
 - [Node.js](https://nodejs.org) 22 or later
 - [Claude Code](https://claude.com/claude-code)
 - A microphone and speakers
@@ -57,6 +55,12 @@ npm run dist
 under `release/`: `win-unpacked` on Windows, `mac` or `mac-arm64` on a Mac. Start
 the app from there.
 
+On a Mac the build signs the app for your own computer only (an "ad-hoc"
+signature, no Apple account needed). macOS will not offer the microphone or the
+camera to an app with no signature at all. The first time the app listens, macOS
+asks for the microphone; allow it. If it was refused, turn it on under System
+Settings, Privacy & Security, Microphone.
+
 ### The speech models
 
 The voice and the speech recognition are models that run on your own computer.
@@ -64,6 +68,7 @@ They are not in the repository: they are fetched from the
 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) project's releases and kept
 in `.cache/models`.
 
+Two options to retrieve models:
 - **As you go.** A fresh build has no models in it. The app downloads the voice
   (about 350 MB) when it starts and the speech recognition (about 640 MB) when it
   first listens, which takes a few minutes. A third model (about 600 MB to
