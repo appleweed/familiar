@@ -39,7 +39,10 @@
     "vite": "^8.4.1"
   },
   "overrides": {
-    "tar": "^8.1.5"
+    "tar": "^8.1.5",
+    "@electron/osx-sign": {
+      "isbinaryfile": "^5.0.7"
+    }
   },
   "main": "electron/main.mjs",
   "description": "Talk with a coding agent through an animated character",
