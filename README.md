@@ -121,6 +121,42 @@ and the server hands it to whichever agent connects:
 So any agent harness that can connect to an MCP server over HTTP can use
 Familiar: point it at `http://127.0.0.1:8787/mcp`.
 
+## Connecting an agent
+
+Familiar has to be running, and the agent has to be told where it is. The app
+shows these steps itself under **How to connect** until an agent has connected.
+
+**Claude Code.** If you opened Claude Code in this repository's folder, it is
+already set up. Anywhere else, including after installing a release build, run
+this once:
+
+```sh
+claude mcp add --scope user --transport http familiar http://127.0.0.1:8787/mcp
+```
+
+Then start Claude Code in any folder and ask Claude to talk to you through
+Familiar.
+
+**Claude Desktop.** It starts local MCP servers as programs, so it needs a small
+bridge to reach Familiar's address. Open Settings, Developer, Edit Config, and add
+this to `claude_desktop_config.json`, then restart Claude Desktop
+([Node.js](https://nodejs.org) is needed for `npx`):
+
+```json
+{
+  "mcpServers": {
+    "familiar": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "http://127.0.0.1:8787/mcp"]
+    }
+  }
+}
+```
+
+**Any other agent.** Point it at `http://127.0.0.1:8787/mcp` as an MCP server
+over HTTP. See [The skill, and other agents](#the-skill-and-other-agents) for how
+the agent learns what to do.
+
 ## Developing
 
 ```sh

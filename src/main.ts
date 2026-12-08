@@ -20,12 +20,18 @@ import { ThoughtBubble } from './thought';
 import { Speaker } from './speech';
 import { T, applyTune, boneOffsets, resetTuning } from './tuning';
 import { EFFECTS, PLACES, Stage, type Effect, type Place } from './stage';
+import { openConnect, openConnectOnce } from './connect';
 
 type AvatarState = 'idle' | 'listening' | 'thinking' | 'speaking';
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
 const canvas = $<HTMLCanvasElement>('#stage');
+/** The lines shown while no agent is connected. */
+const WAITING = 'Waiting for Claude Code to connect.';
+const BEFORE_START = 'Press Start, then connect Claude Code.';
 const statusEl = $('#status');
+const howBtn = $<HTMLButtonElement>('#how');
+howBtn.addEventListener('click', openConnect);
 const reportEl = $('#report');
 const dropHint = $('#drop');
 const characterSelect = $('#character') as HTMLSelectElement;
@@ -217,6 +223,7 @@ function handleStage(msg: Record<string, unknown>): void {
   if (msg.op === 'agent') {
     agentHere = msg.present === true;
     ghost?.setAlive(agentHere);
+    howBtn.hidden = agentHere;
     if (started) setStatus(agentHere ? '' : WAITING);
     return;
   }
@@ -311,7 +318,6 @@ function escapeHtml(s: string): string {
 /** Whether an agent is on the other end. Until one is, the character is only a ghost. */
 let agentHere = new URLSearchParams(location.search).has('alive');
 let ghost: Ghost | undefined;
-const WAITING = 'Waiting for Claude. Run /talk in a Claude Code session.';
 
 const loadingCover = $<HTMLDivElement>('#loading');
 /** The load in progress, or the last one. The app does not start until the first has finished. */
@@ -360,13 +366,17 @@ async function loadAvatar(source: string | File): Promise<void> {
     ghost = new Ghost(avatar.root, agentHere);
     // Ready means able to walk and sit too, not only standing there.
     await Promise.all([sitting, walking]);
-    if (!started) setStatus('Press Start, then run /talk in a Claude Code session.');
+    if (!started) setStatus(BEFORE_START);
     else setStatus(agentHere ? '' : WAITING);
   } catch (err) {
     console.error(err);
     setStatus(`Could not load ${name}: ${err instanceof Error ? err.message : String(err)}`, true);
   } finally {
     setLoading(false);
+    // While no agent is connected, the way to connect one is a click away: whatever else the
+    // status line goes on to say. The first time the app is ever run, it is shown unasked.
+    howBtn.hidden = agentHere;
+    if (!agentHere) openConnectOnce();
   }
 }
 

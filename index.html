@@ -52,8 +52,8 @@
       #open-settings { width: 40px; height: 40px; color: var(--muted); }
       #open-settings:hover { color: var(--text); }
       /* The Settings sheet. */
-      #settings { padding: 0; border: 0; background: transparent; color: var(--text); width: min(560px, calc(100vw - 24px)); max-height: min(86vh, 760px); }
-      #settings::backdrop { background: rgb(8 10 16 / 55%); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); }
+      #settings, #connect { padding: 0; border: 0; background: transparent; color: var(--text); width: min(560px, calc(100vw - 24px)); max-height: min(86vh, 760px); }
+      #settings::backdrop, #connect::backdrop { background: rgb(8 10 16 / 55%); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); }
       .set-card {
         display: flex; flex-direction: column; max-height: min(86vh, 760px); border-radius: 18px; overflow: hidden;
         background: linear-gradient(180deg, rgb(28 34 48 / 96%), rgb(14 17 25 / 97%)); box-shadow: inset 0 0 0 1px var(--line), 0 24px 70px rgb(0 0 0 / 55%);
@@ -139,6 +139,12 @@
       #mic[data-mic='muted'] { color: #ff9c93; font-weight: 600; }
       #status { min-height: 1.45em; padding: 0 4px; color: var(--muted); text-shadow: 0 1px 2px #000; text-align: center; }
       #status.error { color: var(--hold); }
+      /* Shown under the status line while no agent is connected (src/connect.ts). */
+      #how { align-self: center; min-height: 30px; margin-top: 4px; font-size: 13px; }
+      #how[hidden] { display: none; }
+      .connect-command { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; background: rgb(0 0 0 / 30%); box-shadow: inset 0 0 0 1px var(--line); }
+      #connect a { color: var(--accent); }
+      .connect-command code { flex: 1; min-width: 0; font: 13px/1.5 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; user-select: all; }
       @media (prefers-reduced-motion: reduce) { #seen, .round { transition: none; } }
       #drop {
         position: fixed; inset: 0; display: none; place-items: center; font-size: 22px;
@@ -301,8 +307,10 @@
       </div>
       <div id="mic" role="status" data-mic="off">Mic off</div>
       <div id="status" role="status"></div>
+      <button id="how" class="quiet" type="button" hidden>How to connect</button>
     </div>
     <dialog id="settings" aria-label="Settings"></dialog>
+    <dialog id="connect" aria-label="Connect Claude Code"></dialog>
     <div id="drop">Drop a .glb to load it</div>
     <div id="loading" role="status" aria-live="polite"><img src="/favicon.png" alt=""><span>Loading<span>.</span><span>.</span><span>.</span></span></div>
     <script type="module" src="/src/main.ts"></script>
