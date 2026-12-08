@@ -11,7 +11,7 @@
     "build:app": "node scripts/build-app.mjs",
     "app": "npm run build:app && electron .",
     "dist": "node scripts/build-app.mjs && electron-builder --dir",
-    "dist:official": "node scripts/build-app.mjs --official && electron-builder --dir",
+    "dist:official": "node scripts/build-app.mjs --official && node private/tools/package.mjs",
     "dist:public": "node scripts/build-app.mjs --public && electron-builder --dir -c.directories.output=release-public",
     "models": "tsx scripts/fetch-models.ts",
     "check:public": "node scripts/check-public.mjs",
