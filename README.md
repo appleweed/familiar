@@ -137,6 +137,11 @@ claude mcp add --scope user --transport http familiar http://127.0.0.1:8787/mcp
 Then start Claude Code in any folder and ask Claude to talk to you through
 Familiar.
 
+Claude Code looks for Familiar when a session starts, and gives up after a few
+tries if the app is not running. So start Familiar first. If you opened it
+afterwards, or closed and reopened it during a session, type `/mcp` in Claude
+Code and reconnect `familiar`.
+
 **Claude Desktop.** It starts local MCP servers as programs, so it needs a small
 bridge to reach Familiar's address. Open Settings, Developer, Edit Config, and add
 this to `claude_desktop_config.json`, then restart Claude Desktop

@@ -20,6 +20,7 @@ function render(): void {
         <p class="set-note"><b>1.</b> Run this once in a terminal. It works for every project afterwards.</p>
         <div class="connect-command"><code></code><button class="quiet" type="button" data-copy>Copy</button></div>
         <p class="set-note"><b>2.</b> Start Claude Code in any folder and type: <b>talk to me through Familiar</b>. Approve the Familiar server if it asks.</p>
+        <p class="set-note">Opened Familiar after Claude Code was already running? Type <b>/mcp</b> there and reconnect <b>familiar</b>.</p>
         <h3>With Claude Desktop or another agent</h3>
         <p class="set-note">Any agent that can use an MCP server can connect. The directions are on <a href="${GUIDE}" target="_blank" rel="noopener">Familiar's GitHub page</a>.</p>
       </div>
