@@ -32,6 +32,16 @@ Familiar is an independent project. It is not made or endorsed by Anthropic.
 - **Sees you, if you let it.** With the camera switched on, the character notices
   a nod, a wave, a thumbs up or pointing. The camera is off until you turn it on.
 
+## Official builds
+
+Save time, download the official builds, and help support my work. The official builds are 
+available to members on [Patreon](https://www.patreon.com/AgentDisco/posts/official-build-177671874):
+
+- **Installers for Windows and Mac.** Signed, ready to run, with the voices and characters included.
+  The Mac build covers Apple silicon and Intel.
+- **Four more characters.** Willow, Ash, Snow and Ellie, alongside Rain.
+- **Updates as they are released.** Join my [Patreon](https://www.patreon.com/AgentDisco) to get the latest releases, behind the scenes of my game development work, and more.
+
 ## Requirements
 
 - Windows 10 or 11, or macOS. The same commands build the app on both. It is
