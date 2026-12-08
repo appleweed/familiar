@@ -8,7 +8,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
-import { type Language, phonemize } from './g2p/index.js';
+import { type Language, phonemize, phonemizeEnglish } from './g2p/index.js';
 import { conversationLanguage, onConversationLanguage, speakingLanguage } from './language.js';
 import { MODEL_THREADS, modelFolder, sherpa } from './models.js';
 
@@ -123,8 +123,9 @@ export function loadKokoro(): Promise<Engine> {
           if (sid < VOICES.length) speaker = await loadFrench();
           else sid = voices[FRENCH_VOICE]; // a Spanish or Italian voice: no mixture of it exists
         }
-        // The model reads English itself. Other languages are handed over as sounds.
-        const sounds = language && language !== 'en' ? phonemize(text, language) : '';
+        // The model reads English itself, except a line with a word its list lacks: it would say
+        // nothing for that word. Those lines, and other languages, are handed over as sounds.
+        const sounds = language && language !== 'en' ? phonemize(text, language) : phonemizeEnglish(text, join(dir, 'lexicon-us-en.txt'));
         if (language && language !== 'en' && !/[a-zɑ-ʒ]/.test(sounds)) return { audio: new Float32Array(2400), sampling_rate: 24000 }; // nothing to say: a short silence
         const generationConfig = sounds ? new sherpa.GenerationConfig({ sid, speed: speed ?? 1, phonemeCodepoints: [[...sounds].map((c) => c.codePointAt(0)!)] }) : undefined;
         // Electron does not allow buffers that live outside its own memory, so ask for a copy.

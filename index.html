@@ -170,7 +170,7 @@
 
       /* Information pop-ups beside the character (src/panels.ts). */
       .popup {
-        --shift: -28px;
+        --shift: -28px; --lift: -50%;
         position: fixed; top: 50%; left: max(16px, 3.5vw); z-index: 2;
         width: clamp(270px, 27vw, 430px); max-height: min(64vh, 620px);
         display: flex; flex-direction: column; overflow: hidden;
@@ -180,12 +180,12 @@
         box-shadow: 0 18px 50px rgb(0 0 0 / 45%), 0 2px 6px rgb(0 0 0 / 30%), inset 0 1px 0 rgb(255 255 255 / 8%);
         /* Arrives the way the character does: unrolling from the top down, with a flare of light.
            The negative insets leave room for the shadow, which a clip would otherwise cut off. */
-        opacity: 0; transform: translate(var(--shift), -50%) scale(0.92);
+        opacity: 0; transform: translate(var(--shift), var(--lift)) scale(0.92);
         clip-path: inset(-60px -60px 100% -60px);
         transition: opacity 260ms ease, transform 560ms cubic-bezier(0.2, 0.9, 0.25, 1.08), clip-path 620ms cubic-bezier(0.25, 0.8, 0.25, 1);
       }
       .popup-right { --shift: 28px; left: auto; right: max(16px, 3.5vw); }
-      .popup.open { opacity: 1; transform: translate(0, -50%) scale(1); clip-path: inset(-60px); animation: popup-flare 1100ms ease-out; }
+      .popup.open { opacity: 1; transform: translate(0, var(--lift)) scale(1); clip-path: inset(-60px); animation: popup-flare 1100ms ease-out; }
       .popup.closing { transition: opacity 220ms ease, transform 260ms ease-in, clip-path 260ms ease-in; }
       @keyframes popup-flare {
         0%, 25% { border-color: rgb(115 204 255 / 85%); box-shadow: 0 0 34px rgb(115 204 255 / 55%), 0 18px 50px rgb(0 0 0 / 45%), inset 0 0 26px rgb(115 204 255 / 22%); }
@@ -265,6 +265,11 @@
       body.gaming #talk { right: calc(var(--game-w) + 14px); }
       body.gaming #bar { left: calc((100% - var(--game-w)) / 2); width: min(680px, calc(100% - var(--game-w) - 24px)); }
       body.gaming .popup-right { right: calc(var(--game-w) + 14px); }
+      /* With a game or app open the character has about half the window, and a panel at the left
+         edge's middle would lie across its arm. So it is narrower and goes up beside the head. */
+      @media (min-width: 861px) {
+        body.gaming .popup-left { --lift: 0%; top: 124px; left: 14px; width: clamp(230px, 17vw, 330px); max-height: min(46vh, 460px); }
+      }
       @media (prefers-reduced-motion: reduce) { #game { transition: opacity 150ms linear; transform: none; } }
       /* Narrow windows: no room beside the character, so panels sit above the captions. */
       @media (max-width: 860px) {
@@ -277,7 +282,7 @@
         .popup-left ~ .popup-right, .popup-right ~ .popup-left { bottom: calc(196px + 20vh + 10px); }
       }
       @media (prefers-reduced-motion: reduce) {
-        .popup, .popup.closing { transition: opacity 150ms linear; transform: translate(0, -50%); clip-path: none; }
+        .popup, .popup.closing { transition: opacity 150ms linear; transform: translate(0, var(--lift)); clip-path: none; }
         .popup.open { animation: none; }
         .popup-body > *, .popup.open .popup-body > * { opacity: 1; animation: none; }
       }
