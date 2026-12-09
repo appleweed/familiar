@@ -50,6 +50,12 @@ export interface FittedClip {
   clip: THREE.AnimationClip;
   /** Ground speed a walk cycle implies, in metres per second. */
   speed: number;
+  /**
+   * For a walk measured on the character it was fitted to: the ground speed at evenly spaced
+   * moments through the cycle, in metres per second. The foot on the floor does not sweep back
+   * at a steady rate, so a body moved at one speed has its feet slide under it.
+   */
+  pace?: number[];
   /** Where the midpoint of the feet is at the first and last frame, on the floor, relative to the character's root. */
   feetStart: THREE.Vector3;
   feetEnd: THREE.Vector3;

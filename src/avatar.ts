@@ -7,7 +7,7 @@ import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { specialAsset } from '@extras';
 import { Body } from './body';
-import { retargetClip, shiftClip, type FittedClip, type TargetRest } from './retarget';
+import { boneKey, retargetClip, shiftClip, type FittedClip, type TargetRest } from './retarget';
 import { detectRig, type RigProfile } from './rigs';
 import { Springs } from './springs';
 import { T, type BoneOffset, type PoseState } from './tuning';
@@ -233,8 +233,79 @@ export class Avatar {
     const gltf = await loadGltf(getLoader(renderer), url);
     if (!gltf.animations.length) throw new Error(`${url} has no animation in it.`);
     const fitted = retargetClip(name, gltf.scene, gltf.animations[0], this.root, this.tpose, loop);
-    this.clips.set(name, { action: this.mixer.clipAction(fitted.clip), fitted });
+    const action = this.mixer.clipAction(fitted.clip);
+    this.clips.set(name, { action, fitted });
+    if (loop) this.measurePace(action, fitted);
     return fitted;
+  }
+
+  /**
+   * Plays a walk cycle through once, unseen, and measures how fast the foot on the floor sweeps
+   * back under this character at each moment of it. That, not a figure worked out from the
+   * skeleton the clip was made on, is the speed the body has to move at for the feet to hold.
+   */
+  private measurePace(action: THREE.AnimationAction, fitted: FittedClip): void {
+    const toe = (side: string) => {
+      let found: THREE.Object3D | undefined;
+      for (const part of ['toebase', 'foot']) {
+        this.root.traverse((node) => {
+          if (!found && (node as THREE.Bone).isBone && boneKey(node.name) === side + part) found = node;
+        });
+      }
+      return found;
+    };
+    const feet = [toe('left'), toe('right')];
+    const duration = fitted.clip.duration;
+    if (!feet[0] || !feet[1] || duration < 0.2) return;
+    const SAMPLES = 60;
+    const turn = new THREE.Quaternion();
+    const origin = new THREE.Vector3();
+    // Each foot's place at each moment, in metres, in the character's own frame: z is the way it faces.
+    const at: THREE.Vector3[][] = [[], []];
+    action.reset().play();
+    action.setEffectiveWeight(1);
+    for (let i = 0; i < SAMPLES; i++) {
+      action.time = (i / SAMPLES) * duration;
+      this.mixer.update(0);
+      this.root.updateWorldMatrix(true, true);
+      this.root.getWorldQuaternion(turn).invert();
+      this.root.getWorldPosition(origin);
+      feet.forEach((foot, f) => at[f].push(foot!.getWorldPosition(new THREE.Vector3()).sub(origin).applyQuaternion(turn)));
+    }
+    // Stopping the action hands every bone back as it was.
+    action.stop();
+    const step = duration / SAMPLES;
+    const raw: number[] = [];
+    for (let i = 0; i < SAMPLES; i++) {
+      const j = (i + 1) % SAMPLES;
+      // The foot on the floor is the lower one.
+      const f = at[0][i].y + at[0][j].y <= at[1][i].y + at[1][j].y ? 0 : 1;
+      raw.push((at[f][i].z - at[f][j].z) / step);
+    }
+    // Smoothed a little round the cycle: the moment the weight changes feet is a jump from one foot's speed to the other's.
+    const pace = raw.map((_, i) => {
+      let sum = 0;
+      for (let k = -3; k <= 3; k++) sum += raw[(i + k + SAMPLES) % SAMPLES];
+      return sum / 7;
+    });
+    const mean = pace.reduce((a, b) => a + b, 0) / SAMPLES;
+    if (!(mean > 0.2)) return;
+    fitted.speed = mean;
+    // Never quite stopped, and never a lunge, whatever a rough clip says.
+    fitted.pace = pace.map((v) => Math.max(0.4 * mean, Math.min(1.8 * mean, v)));
+  }
+
+  /** How fast the ground should pass under a walking clip right now, in metres per second. */
+  clipPace(name: string): number {
+    const entry = this.clips.get(name);
+    if (!entry) return 0;
+    const pace = entry.fitted.pace;
+    if (!pace) return entry.fitted.speed;
+    const duration = entry.fitted.clip.duration;
+    const phase = ((((entry.action.time % duration) + duration) % duration) / duration) * pace.length;
+    const i = Math.floor(phase) % pace.length;
+    const next = (i + 1) % pace.length;
+    return pace[i] + (pace[next] - pace[i]) * (phase - Math.floor(phase));
   }
 
   /** Slides a loaded clip across the floor so it meets another one; see shiftClip. Do this before the clip first plays. */
@@ -325,7 +396,7 @@ export class Avatar {
     }
   }
 
-  private arms: Array<{ hand: THREE.Object3D; chain: Array<{ bone: THREE.Object3D; clip: THREE.Quaternion }> }> | undefined;
+  private arms: Array<{ hand: THREE.Object3D; chain: Array<{ bone: THREE.Object3D; clip: THREE.Quaternion }>; back: number }> | undefined;
   private readonly handAt = new THREE.Vector3();
   private readonly hipsAt = new THREE.Vector3();
 
@@ -338,16 +409,18 @@ export class Avatar {
     if (!this.hips) return;
     this.arms ??= ['left', 'right'].map((side) => {
       const chain = this.driven.filter((d) => new RegExp(`${side}(shoulder|arm|forearm|hand)$`, 'i').test(d.bone.name));
-      return { hand: chain.find((d) => /hand$/i.test(d.bone.name))?.bone ?? this.hips!, chain };
+      return { hand: chain.find((d) => /hand$/i.test(d.bone.name))?.bone ?? this.hips!, chain, back: 0 };
     });
     this.root.updateWorldMatrix(true, true);
-    const lap = this.hips.getWorldPosition(this.hipsAt).y + 0.02 * this.height;
+    // The wrist is fully back in the seated pose by the time it is level with the top of the
+    // thigh: the fingers hang below the wrist, and the thigh stands above the hip joint.
+    const lap = this.hips.getWorldPosition(this.hipsAt).y + 0.06 * this.height;
     const band = 0.1 * this.height;
     for (const arm of this.arms) {
       const sunk = (lap + band - arm.hand.getWorldPosition(this.handAt).y) / band;
-      if (sunk <= 0) continue;
-      const back = Math.min(1, sunk) * w;
-      for (const d of arm.chain) d.bone.quaternion.slerp(d.clip, back);
+      arm.back = Math.max(0, Math.min(1, sunk)) * w;
+      if (arm.back <= 0) continue;
+      for (const d of arm.chain) d.bone.quaternion.slerp(d.clip, arm.back);
     }
   }
 
@@ -407,12 +480,17 @@ export class Avatar {
         else d.bone.quaternion.copy(d.rest).slerp(d.clip, w);
       }
       this.hips?.position.copy(this.hipsRest).lerp(this.hipsClip, w);
-      if (this.armFreedom > 0.01 && this.activeClip?.startsWith('sit')) this.keepHandsAboveSeat(w);
+      const guarded = this.armFreedom > 0.01 && Boolean(this.activeClip?.startsWith('sit'));
+      if (guarded) this.keepHandsAboveSeat(w);
       if (this.forearmLift > 0.001) {
         // A turn about the character's own side-to-side axis, bending the elbow further.
         this.liftAxis.set(1, 0, 0).applyQuaternion(this.root.quaternion);
-        this.liftTurn.setFromAxisAngle(this.liftAxis, -this.forearmLift * (1 - this.armFreedom));
         for (const bone of this.forearms) {
+          // The lift belongs to the seated pose, not to a gesture: an arm gets as much of it as it
+          // has of that pose. A gesturing hand that sinks is handed back to the pose and the lift
+          // together, so it comes to rest where a still hand rests and not in the thigh below it.
+          const back = guarded ? (this.arms?.find((arm) => arm.chain.some((d) => d.bone === bone))?.back ?? 0) : 0;
+          this.liftTurn.setFromAxisAngle(this.liftAxis, -this.forearmLift * (1 - this.armFreedom * (1 - back)));
           bone.parent!.getWorldQuaternion(this.liftParent);
           bone.quaternion.premultiply(this.liftParent.clone().invert().multiply(this.liftTurn).multiply(this.liftParent));
         }

@@ -889,7 +889,8 @@ renderer.setAnimationLoop(() => {
     avatar.setHeadMotion(face.headEnergy, face.headNod, face.headYaw);
     face.setHeadDrift(avatar.headDriftYaw, avatar.headDriftPitch);
     if (walker) {
-      walker.update(dt, walkSpeed * T.walk_speed_scale);
+      // The body moves at the speed the foot on the floor is sweeping back right now, so the foot holds its place.
+      walker.update(dt, (avatar.clipPace('walk') || walkSpeed) * T.walk_speed_scale);
       const sitting = posture?.update(dt) ?? false;
       // Leaving a seat, the walk fades in over the last of the stand-up, not from a dead stop.
       if (!sitting) avatar.setClip('walk', Math.max(walker.weight, posture?.fading ?? 0), false, T.stand_to_walk_fade_seconds);
