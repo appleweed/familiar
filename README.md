@@ -10,6 +10,14 @@ Use Familiar to interact with Claude the way you interact with friends, family a
 
 Familiar is an independent project. It is not made or endorsed by Anthropic.
 
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=HA3U6z7Kp2o">
+    <img src="docs/poem-video.jpg" alt="Watch on YouTube: I asked my AI coding agent to decorate the room and recite poetry" width="80%">
+  </a>
+  <br>
+  <a href="https://www.youtube.com/watch?v=HA3U6z7Kp2o">▶ Watch Familiar decorate a room and recite Emily Dickinson (1 min)</a>
+</p>
+
 ## What it does
 
 - **Speaks and listens.** Replies are spoken with a voice that runs on your own
