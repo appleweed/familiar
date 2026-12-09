@@ -16,6 +16,10 @@
    The work folder receives the baked textures. The optional check picture shows the face with
    each baked shape switched on.
 
+3. Join the head and body, which are separate meshes, so no line shows at the base of the neck:
+
+       python -P tools/rain/weld_join.py characters/rain/rain.glb
+
 The file is opened without running its embedded scripts (no `-y`); the conversion does not need them.
 
 ## What the conversion does

@@ -36,7 +36,7 @@ view_layer = bpy.context.view_layer
 # name -> (texture size, roughness). The clear cornea shell is left out: in real time it only
 # mirrors the lights and turns the eyes white. The painted highlight dots do its job.
 PARTS = {
-    "body": ((2048, 1024), 0.55), "head": ((2048, 2048), 0.5), "eyes": ((1024, 1024), 1.0),
+    "body": ((2048, 1024), 0.5), "head": ((2048, 2048), 0.5), "eyes": ((1024, 1024), 1.0),
     "eye_dots": (None, 0.5), "eyebrows": ((256, 256), 0.7), "eyelashes": ((64, 64), 0.7), "gums_upper": ((256, 256), 0.3),
     "gums_lower": ((256, 256), 0.3), "tongue": ((256, 256), 0.4), "hair_main": ((1024, 1024), 0.45),
     "hair_ponytail": ((512, 512), 0.45), "hair_strand": ((256, 256), 0.45), "hairband": ((256, 256), 0.6),
