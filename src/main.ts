@@ -490,8 +490,21 @@ function sendLink(payload: object): void {
   if (link?.readyState === WebSocket.OPEN) link.send(JSON.stringify(payload));
 }
 
+/**
+ * How the window is being shown, kept so that it can be told again when the link comes back.
+ * `shot` names the camera shot for the agent's status; `note` is one short line the agent is
+ * given with the person's next words, for a change the person made themselves.
+ */
+const viewNow: { fullscreen?: boolean; shot?: string } = {};
+function noteView(change: { fullscreen?: boolean; shot?: string; note?: string }): void {
+  if (change.fullscreen !== undefined) viewNow.fullscreen = change.fullscreen;
+  if (change.shot !== undefined) viewNow.shot = change.shot;
+  sendLink({ type: 'view', ...change });
+}
+
 /** When the latest interim transcript arrived; 0 between phrases. For latency timing. */
 let lastPartialAt = 0;
+let lastTalkingSent = 0;
 
 /**
  * Set while an echo test runs: the avatar speaks with the microphone left open, and
@@ -532,6 +545,11 @@ const earsHandlers: EarsHandlers = {
     }
     // The microphone stays open while the avatar talks, so speech picked up then is the person cutting in.
     if (speaker.playing && openMic) speaker.stop();
+    // The server is told while a phrase is under way, so that a reply is not started over the person.
+    if (performance.now() - lastTalkingSent > 400) {
+      lastTalkingSent = performance.now();
+      sendLink({ type: 'talking' });
+    }
     lastPartialAt = performance.now();
     lastSpeechAt = lastPartialAt;
     caption('You', text, true);
@@ -746,6 +764,7 @@ function connectLink(): void {
     if (started) sendLink({ type: 'ready' });
     sendLink({ type: 'muted', muted: userMuted });
     sendLink({ type: 'camera', on: eyes.on });
+    sendLink({ type: 'view', fullscreen: document.body.classList.contains('fullscreen'), shot: viewNow.shot ?? '' });
     if (characterSelect.value) sendLink({ type: 'character', character: characterSelect.value });
     presentSent = undefined;
   };
@@ -920,8 +939,22 @@ renderer.setAnimationLoop(() => {
 // notice when the mouse has been still for a few seconds, so the styles can clear the picture.
 {
   const full = matchMedia('(display-mode: fullscreen)');
-  const noticeFull = () =>
-    document.body.classList.toggle('fullscreen', full.matches || (innerWidth >= screen.width && innerHeight >= screen.height));
+  let wasFull: boolean | undefined;
+  let told: boolean | undefined;
+  const noticeFull = () => {
+    // The desktop app says so itself. Otherwise it is judged by size, with a little slack: Windows
+    // makes a full-screen window one pixel shorter while another program has the focus, and that
+    // must not count as leaving full screen (the controls would come back into a recording).
+    const isFull = told ?? (full.matches || (innerWidth >= screen.width - 2 && innerHeight >= screen.height - 2));
+    document.body.classList.toggle('fullscreen', isFull);
+    // The agent is told when the person changes it, and can look it up at any time.
+    if (wasFull !== undefined && wasFull !== isFull) noteView({ fullscreen: isFull, note: isFull ? 'the person made the window full screen' : 'the person left full screen' });
+    wasFull = isFull;
+  };
+  window.addEventListener('familiar-fullscreen', (e) => {
+    told = Boolean((e as CustomEvent).detail);
+    noticeFull();
+  });
   full.addEventListener('change', noticeFull);
   window.addEventListener('resize', noticeFull);
   noticeFull();
@@ -936,7 +969,9 @@ renderer.setAnimationLoop(() => {
 }
 
 // Debug handle for poking at the scene from the browser console.
-Object.assign(window, { familiar: { scene, camera, speaker, face, stage, eyes, thought, avatar: () => avatar, ghost: () => ghost, walkTo, sitOn, stand: () => posture?.stand() } });
+// talking: who can be heard right now, the person (words are arriving from the microphone) or the character.
+const talking = () => ({ person: lastSpeechAt > 0 && performance.now() - lastSpeechAt < 1200, character: speaker.playing });
+Object.assign(window, { familiar: { scene, camera, speaker, face, stage, eyes, thought, noteView, talking, avatar: () => avatar, ghost: () => ghost, walkTo, sitOn, stand: () => posture?.stand() } });
 
 resize();
 setState('idle');

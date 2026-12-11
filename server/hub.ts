@@ -38,9 +38,9 @@ export interface StageObject {
 
 export type AvatarState = 'idle' | 'listening' | 'thinking' | 'speaking';
 
-/** Something the person said (heard by the microphone) or did (seen by the camera), or that a game reported. */
+/** Something the person said (heard by the microphone) or did (seen by the camera), that a game reported, or that changed in the window. */
 export interface PersonEvent {
-  kind: 'said' | 'seen' | 'game';
+  kind: 'said' | 'seen' | 'game' | 'window';
   text: string;
   at: number;
   /** For a report: the name of the game or app it came from. */
@@ -66,6 +66,32 @@ export interface GameReply {
 /** The most a game may say in one answer. */
 const GAME_TEXT_MAX = 6000;
 
+/** One line of the conversation as the app heard or said it. */
+export interface TranscriptLine {
+  /** Its number, counted from the first line since the app opened. */
+  n: number;
+  at: number;
+  who: 'person' | 'character';
+  text: string;
+  /** For the character: the person cut in before the line was finished. */
+  interrupted: boolean;
+}
+/** How long a finished phrase is held before it counts as the end of the person's turn, on top of the recogniser's own pause. */
+const TURN_GRACE_MS = Number(process.env.TURN_GRACE_MS ?? 450);
+/** The same for a phrase that trails off ("and then, um"): they are probably about to go on. */
+const TURN_GRACE_UNFINISHED_MS = Number(process.env.TURN_GRACE_UNFINISHED_MS ?? 1700);
+const TRAILING = /(?:^|[\s,])(?:um+|uh+|er+|hm+|and|but|so|or|because|cause|then|like|the|a|an|to|of|with|that|if|is|i|we|y|e|et|ma|pero|mais|o|ou)[\s,.…-]*$/i;
+const ENDED = /[.?!。？！]["')\]]?\s*$/;
+/**
+ * True when a phrase sounds as if more is coming: it ends on a filler or joining word, on a comma,
+ * or (for a recogniser known to write full stops) without one.
+ */
+export const trailsOff = (text: string, punctuates: boolean): boolean =>
+  TRAILING.test(text) || /[,…-]\s*$/.test(text) || (punctuates && !ENDED.test(text));
+
+const TRANSCRIPT_LINES = 2000;
+const TRANSCRIPT_CHARS = 200_000;
+
 export interface SpeakOutcome {
   interrupted: boolean;
 }
@@ -79,6 +105,8 @@ export class AvatarUnavailable extends Error {}
 interface PendingSpeak {
   resolve: (outcome: SpeakOutcome) => void;
   reject: (err: Error) => void;
+  /** The words, for the transcript once they have been said. */
+  text: string;
 }
 
 /** A conversation calls a tool at least every minute; this long without one means the agent has left. */
@@ -136,6 +164,9 @@ export class Hub {
           quietMs?: number; firstAudioMs?: number; side?: string; message?: string; partials?: number; finals?: unknown;
           on?: boolean; present?: boolean | null; answer?: boolean; image?: string; character?: string;
           req?: number; ok?: boolean; wake?: boolean; language?: string | null; kilobytes?: number;
+          fullscreen?: boolean;
+          shot?: string;
+          note?: string;
         };
         try {
           msg = JSON.parse(raw.toString());
@@ -162,6 +193,11 @@ export class Hub {
         } else if (msg.type === 'camera') {
           this.cameraOn = Boolean(msg.on);
           if (!this.cameraOn) this.present = null;
+        } else if (msg.type === 'view') {
+          // How the window is being shown. A note comes with a change the person made, so the agent hears of it.
+          if (typeof msg.fullscreen === 'boolean') this.view.fullscreen = msg.fullscreen;
+          if (typeof msg.shot === 'string') this.view.shot = msg.shot.trim().slice(0, 80) || null;
+          if (typeof msg.note === 'string' && msg.note.trim()) this.record('window', msg.note.trim().slice(0, 120));
         } else if (msg.type === 'present') {
           this.present = typeof msg.present === 'boolean' ? msg.present : null;
         } else if (msg.type === 'seen' && typeof msg.text === 'string') {
@@ -223,7 +259,10 @@ export class Hub {
         } else if (msg.type === 'heard' && typeof msg.text === 'string' && msg.text.trim()) {
           this.turn = { heardAt: Date.now(), quietMs: msg.quietMs };
           this.record('said', msg.text.trim());
-          this.onHeard(msg.text.trim());
+          this.remember('person', msg.text.trim());
+          this.holdPhrase(msg.text.trim());
+        } else if (msg.type === 'talking') {
+          this.personTalking();
         } else if (msg.type === 'spoke' && typeof msg.id === 'number') {
           const pending = this.speaking.get(msg.id);
           if (!pending) return;
@@ -232,7 +271,10 @@ export class Hub {
           this.spokeUntil = Date.now();
           this.busyAfterSpeech();
           if (msg.error) pending.reject(new AvatarUnavailable(msg.error));
-          else pending.resolve({ interrupted: Boolean(msg.interrupted) });
+          else {
+            this.remember('character', pending.text, Boolean(msg.interrupted));
+            pending.resolve({ interrupted: Boolean(msg.interrupted) });
+          }
         }
       });
 
@@ -243,6 +285,10 @@ export class Hub {
         this.micMuted = false;
         this.cameraOn = false;
         this.present = null;
+        this.view = { fullscreen: false, shot: null };
+        clearTimeout(this.holdTimer);
+        this.held = [];
+        this.talkingAt = 0;
         for (const pending of this.speaking.values()) {
           pending.reject(new AvatarUnavailable('The avatar page was closed while speaking.'));
         }
@@ -297,6 +343,53 @@ export class Hub {
     if (!this.ready) {
       throw new AvatarUnavailable(`The avatar page is open but not started. Ask the person to press Start on ${this.pageUrl}.`);
     }
+  }
+
+  // --- Whose turn it is. The recogniser ends a phrase after half a second of quiet, which is a
+  // breath, not the end of a turn: people stop to think, say "um", and go on. So a finished phrase
+  // is held for a moment before the agent is given it. If the person starts again in that moment
+  // the phrases are joined into one turn; a phrase that trails off is held for longer.
+  private held: string[] = [];
+  private holdTimer: ReturnType<typeof setTimeout> | undefined;
+  /** When the page last reported the person in the middle of a phrase; 0 once that phrase is finished. */
+  private talkingAt = 0;
+  private punctuates = false;
+
+  private holdPhrase(text: string): void {
+    this.talkingAt = 0;
+    this.held.push(text);
+    // Not every recogniser writes full stops; one that has is trusted to, from then on.
+    if (ENDED.test(text)) this.punctuates = true;
+    clearTimeout(this.holdTimer);
+    this.holdTimer = setTimeout(() => this.releaseHeld(), trailsOff(text, this.punctuates) ? TURN_GRACE_UNFINISHED_MS : TURN_GRACE_MS);
+  }
+
+  private personTalking(): void {
+    this.talkingAt = Date.now();
+    if (!this.held.length) return;
+    // They have gone on: wait for the rest. The timer is only there in case that phrase never arrives.
+    clearTimeout(this.holdTimer);
+    this.holdTimer = setTimeout(() => this.releaseHeld(), 6000);
+  }
+
+  private releaseHeld(): void {
+    clearTimeout(this.holdTimer);
+    if (!this.held.length) return;
+    this.onHeard(this.held.splice(0).join(' '));
+  }
+
+  /** True while the person is part-way through a turn: mid-phrase, or just finished one that is being held. */
+  private get midTurn(): boolean {
+    return this.held.length > 0 || Date.now() - this.talkingAt < 1500;
+  }
+
+  /**
+   * Resolves once the person is not part-way through a turn, so that a reply is not started over
+   * them. Gives up after `maxMs`: someone who talks without a pause is cut in on in the end.
+   */
+  async settled(maxMs = 12_000): Promise<void> {
+    const until = Date.now() + maxMs;
+    while (this.midTurn && this.page && Date.now() < until) await new Promise((r) => setTimeout(r, 80));
   }
 
   private onHeard(text: string): void {
@@ -522,6 +615,40 @@ export class Hub {
     });
   }
 
+  /** How the window is being shown: filling the screen or not, and the camera shot when the page names one. */
+  view: { fullscreen: boolean; shot: string | null } = { fullscreen: false, shot: null };
+  get microphoneMuted(): boolean {
+    return this.micMuted;
+  }
+  get pageStarted(): boolean {
+    return this.ready;
+  }
+
+  /**
+   * The conversation so far: what the person said and what the character said aloud, oldest first.
+   * Kept in memory only, never written anywhere, and gone when the app closes. The oldest lines
+   * make room for the newest: at most TRANSCRIPT_LINES lines and TRANSCRIPT_CHARS characters,
+   * which is a couple of hours of talk in well under a megabyte.
+   */
+  private readonly said: TranscriptLine[] = [];
+  private saidChars = 0;
+  private saidCount = 0;
+
+  private remember(who: TranscriptLine['who'], text: string, interrupted = false): void {
+    this.said.push({ n: ++this.saidCount, at: Date.now(), who, text, interrupted });
+    this.saidChars += text.length;
+    while (this.said.length > 1 && (this.said.length > TRANSCRIPT_LINES || this.saidChars > TRANSCRIPT_CHARS)) {
+      this.saidChars -= this.said.shift()!.text.length;
+    }
+  }
+
+  /** Lines of the conversation: those after line `after` when given, otherwise those of the last `minutes`. */
+  transcript(minutes: number, after?: number): { lines: TranscriptLine[]; first: number; last: number } {
+    const since = Date.now() - minutes * 60_000;
+    const lines = this.said.filter((l) => (after !== undefined ? l.n > after : l.at >= since));
+    return { lines, first: this.said[0]?.n ?? 0, last: this.saidCount };
+  }
+
   // What the page's camera makes of the person. Only words reach here; pictures only through look().
   cameraOn = false;
   /** Whether the person is in front of the camera; null when unknown or the camera is off. */
@@ -614,7 +741,7 @@ export class Hub {
       this.turn.speakId = id;
     }
     return new Promise<SpeakOutcome>((resolve, reject) => {
-      this.speaking.set(id, { resolve, reject });
+      this.speaking.set(id, { resolve, reject, text });
       signal?.addEventListener(
         'abort',
         () => {

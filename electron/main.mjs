@@ -110,6 +110,12 @@ function openWindow() {
       win.setFullScreen(false);
     }
   });
+  // The page is told outright, so it does not have to guess from the window's size.
+  const tellFull = (on) =>
+    win.webContents.executeJavaScript(`window.dispatchEvent(new CustomEvent('familiar-fullscreen', { detail: ${on} }))`).catch(() => {});
+  win.on('enter-full-screen', () => tellFull(true));
+  win.on('leave-full-screen', () => tellFull(false));
+  win.webContents.on('did-finish-load', () => tellFull(win.isFullScreen()));
   // Links in panels open in the person's own browser, not inside the app.
   win.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url);
