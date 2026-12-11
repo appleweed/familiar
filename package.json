@@ -93,6 +93,7 @@
         "characters/**",
         "games/**",
         "apps/**",
+        "agent-tools/**",
         "package.json"
       ],
       "extraResources": [

@@ -39,6 +39,9 @@ Familiar is an independent project. It is not made or endorsed by Anthropic.
   [make your own](docs/apps.md).
 - **Sees you, if you let it.** With the camera switched on, the character notices
   a nod, a wave, a thumbs up or pointing. The camera is off until you turn it on.
+- **Fills the screen.** F11 in the desktop app shows the scene with no title bar
+  and no character box, and the microphone and camera buttons fade until you move
+  the mouse: a clean picture to record. F11 or Escape comes back.
 
 ## Official builds
 
@@ -207,7 +210,7 @@ app through a local MCP server.
 
 ## Extending Familiar
 
-Familiar can be extended in three ways, and each has a guide and a working example
+Familiar can be extended in four ways, and each has a guide and a working example
 to copy:
 
 | | What it is | Guide | Example |
@@ -215,13 +218,15 @@ to copy:
 | **Characters** | The body the agent speaks through: a 3D model and a short file that describes it. | [Making a character](docs/characters.md) | Rain, in `characters/rain` |
 | **Games** | Something you and Claude play, taking turns: a web page with a referee. | [Making a game](docs/games.md) | Chess, in `games/chess` |
 | **Apps** | Something you use together, where the page holds the plan and Claude is its voice. | [Making an app](docs/apps.md) | The French tutor, in `apps/french` |
+| **Agent tools** | Something new the agent can do: one more tool beside `speak` and `show_panel`. | [Making an agent tool](docs/agent-tools.md) | Dice, in `agent-tools/dice` |
 
-Each is a folder you drop in: `characters/<name>`, `games/<name>` or
-`apps/<name>`. Familiar finds it; there is no list to edit and no server to run.
-With `npm run dev` a new folder is found at once. A built app carries its own copy
-of the games and apps, made when it was built, so run `npm run dist` again to see
-a new one there; a new character is found by the built app without rebuilding.
-Each guide ends with what a contribution to this repository needs.
+Each is a folder you drop in: `characters/<name>`, `games/<name>`,
+`apps/<name>` or `agent-tools/<name>`. Familiar finds it; there is no list to edit
+and no server to run. With `npm run dev` a new folder is found at once (a tool,
+when the server next starts). A built app carries its own copy of the games, apps
+and tools, made when it was built, so run `npm run dist` again to see a new one
+there; a new character, or a tool of your own, is found by the built app without
+rebuilding. Each guide ends with what a contribution to this repository needs.
 
 ### Where Familiar keeps your things
 
@@ -236,7 +241,7 @@ one folder, called "beside Familiar's settings" in the guides:
   Windows, `~/Library/Application Support/Familiar` on a Mac)
 
 In it: `settings.json`, `tuning.json`, `app-data/`, `character-tuning/` and your
-own `characters/`.
+own `characters/` and `agent-tools/`.
 
 ### Characters
 
@@ -260,6 +265,15 @@ you when you miss, and plays the other part in a short scene at the end; the app
 decides what comes next and when an old phrase is due again. Your progress is kept
 in a file on your own computer. [Making an app](docs/apps.md) explains how to
 build one.
+
+### Agent tools
+
+A tool is one more thing the agent can call. The one included rolls dice: ask for
+a roll and Claude uses real dice in place of making a number up. Games and apps
+run closed off from your computer; a tool does not. It is code that runs inside
+Familiar with the same reach as any program you start, so add only tools you have
+read or trust. [Making an agent tool](docs/agent-tools.md) explains the file and
+what to watch for.
 
 ## Supporting Familiar
 

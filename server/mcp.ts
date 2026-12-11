@@ -13,6 +13,7 @@ import { loadSkills } from '@modelcontextprotocol/server/ext/skills/node';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { z } from 'zod';
 import { GESTURES } from '../src/gestures.js';
+import { addAgentTools } from './agent-tools.js';
 import { findCharacter, listCharacters } from './characters.js';
 import { AssetError, generateSound, registerAsset } from './assets.js';
 import { AvatarUnavailable, type Hub } from './hub.js';
@@ -948,6 +949,7 @@ async function buildServer(hub: Hub): Promise<McpServer> {
     },
   );
 
+  await addAgentTools(server, hub);
   return server;
 }
 
