@@ -115,6 +115,7 @@ const windowReport = (hub: Hub): string => {
     `The window ${v.fullscreen ? 'fills the screen (full screen)' : 'is an ordinary window (not full screen)'}.`,
     ...(v.shot ? [`Camera shot: ${v.shot}.`] : []),
     `The person's camera is ${hub.cameraOn ? 'on' : 'off'}, and their microphone is ${hub.microphoneMuted ? 'muted' : 'open'}.`,
+    hub.patienceReport(),
   ].join('\n');
 };
 
@@ -667,6 +668,24 @@ async function buildServer(hub: Hub): Promise<McpServer> {
       inputSchema: {},
     },
     async () => text(`${windowReport(hub)}\n${await statusReport()}`),
+  );
+  server.registerTool(
+    'set_patience',
+    {
+      title: 'Change how long the app waits before the person\'s turn is over',
+      description:
+        'Sets how much silence the app waits through before it takes the person to have finished and gives you their words. ' +
+        'auto (the usual way) lets the app adjust by itself: it waits longer after it has handed a turn over too soon, and ' +
+        'eases back when turns pass cleanly. patient holds it at the longest wait, for an interview, a podcast, or someone ' +
+        'who pauses to think; quick holds it at the shortest, for rapid back-and-forth. Use it when the person asks, or ' +
+        'set patient when your lines keep coming back NOT SPOKEN or cut off because they were still talking. status ' +
+        'reports the current waits.',
+      inputSchema: { level: z.enum(['auto', 'quick', 'patient']).describe('auto, quick or patient.') },
+    },
+    async ({ level }) => {
+      hub.setPatience(level);
+      return text(hub.patienceReport());
+    },
   );
   server.registerTool(
     'transcript',

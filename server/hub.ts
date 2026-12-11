@@ -76,10 +76,22 @@ export interface TranscriptLine {
   /** For the character: the person cut in before the line was finished. */
   interrupted: boolean;
 }
-/** How long a finished phrase is held before it counts as the end of the person's turn, on top of the recogniser's own pause. */
-const TURN_GRACE_MS = Number(process.env.TURN_GRACE_MS ?? 450);
+/**
+ * How long a finished phrase is held before it counts as the end of the person's turn, on top of
+ * the recogniser's own pause: [at its quickest, at its most patient]. Where it sits between the
+ * two is the app's patience, which it adjusts by itself or is told.
+ */
+const TURN_GRACE_MS: [number, number] = [Number(process.env.TURN_GRACE_MS ?? 450), Number(process.env.TURN_GRACE_PATIENT_MS ?? 1000)];
 /** The same for a phrase that trails off ("and then, um"): they are probably about to go on. */
-const TURN_GRACE_UNFINISHED_MS = Number(process.env.TURN_GRACE_UNFINISHED_MS ?? 1700);
+const TURN_GRACE_UNFINISHED_MS: [number, number] = [
+  Number(process.env.TURN_GRACE_UNFINISHED_MS ?? 1700),
+  Number(process.env.TURN_GRACE_UNFINISHED_PATIENT_MS ?? 2500),
+];
+/** Going on within this long of a turn being handed over means it was handed over too soon. */
+const TOO_SOON_MS = 2500;
+/** The recogniser's own end-of-phrase pause, which comes before any of this. */
+const SILENCE_MS = Number(process.env.STT_SILENCE_SECS ?? 0.5) * 1000;
+export type Patience = 'auto' | 'quick' | 'patient';
 const TRAILING = /(?:^|[\s,])(?:um+|uh+|er+|hm+|and|but|so|or|because|cause|then|like|the|a|an|to|of|with|that|if|is|i|we|y|e|et|ma|pero|mais|o|ou)[\s,.…-]*$/i;
 const ENDED = /[.?!。？！]["')\]]?\s*$/;
 /**
@@ -360,12 +372,15 @@ export class Hub {
     this.held.push(text);
     // Not every recogniser writes full stops; one that has is trusted to, from then on.
     if (ENDED.test(text)) this.punctuates = true;
+    this.noticeTooSoon();
     clearTimeout(this.holdTimer);
-    this.holdTimer = setTimeout(() => this.releaseHeld(), trailsOff(text, this.punctuates) ? TURN_GRACE_UNFINISHED_MS : TURN_GRACE_MS);
+    const [quick, patient] = trailsOff(text, this.punctuates) ? TURN_GRACE_UNFINISHED_MS : TURN_GRACE_MS;
+    this.holdTimer = setTimeout(() => this.releaseHeld(), quick + (patient - quick) * this.patience);
   }
 
   private personTalking(): void {
     this.talkingAt = Date.now();
+    this.noticeTooSoon();
     if (!this.held.length) return;
     // They have gone on: wait for the rest. The timer is only there in case that phrase never arrives.
     clearTimeout(this.holdTimer);
@@ -375,7 +390,44 @@ export class Hub {
   private releaseHeld(): void {
     clearTimeout(this.holdTimer);
     if (!this.held.length) return;
-    this.onHeard(this.held.splice(0).join(' '));
+    // The last turn went by without the person going on: a little less patience is needed.
+    if (this.patienceMode === 'auto' && this.releasedAt && !this.tooSoon) this.patience = Math.max(0, this.patience - 0.08);
+    this.releasedAt = Date.now();
+    this.tooSoon = false;
+    const turn = this.held.splice(0).join(' ');
+    // A few words that plainly end ("Yeah.", "Okay, go ahead.") are quick back-and-forth, where a
+    // long wait is only dead air: patience comes down faster.
+    if (this.patienceMode === 'auto' && turn.split(/\s+/).length <= 5 && !trailsOff(turn, this.punctuates)) this.patience = Math.max(0, this.patience - 0.12);
+    this.onHeard(turn);
+  }
+
+  // --- Patience: how long the person's silence has to be before their turn is taken to be over.
+  // Left to itself the app learns it: each time the person goes on just after a turn was handed
+  // over, it waits longer the next time; turns that pass cleanly bring it back down.
+  private patienceMode: Patience = 'auto';
+  /** 0 is the quickest the app answers, 1 the most patient. */
+  private patience = 0;
+  private releasedAt = 0;
+  private tooSoon = false;
+
+  private noticeTooSoon(): void {
+    if (this.tooSoon || !this.releasedAt || Date.now() - this.releasedAt > TOO_SOON_MS) return;
+    this.tooSoon = true;
+    if (this.patienceMode === 'auto') this.patience = Math.min(1, this.patience + 0.34);
+  }
+
+  /** `from` (0 to 1) is where auto starts adjusting from: an interview starts patient and finds its own level. */
+  setPatience(mode: Patience, from?: number): void {
+    this.patienceMode = mode;
+    if (mode !== 'auto') this.patience = mode === 'patient' ? 1 : 0;
+    else if (from !== undefined) this.patience = Math.min(1, Math.max(0, from));
+  }
+
+  /** In words, for the status tool: the setting, and the silences it waits through just now. */
+  patienceReport(): string {
+    const secs = ([quick, patient]: [number, number]) => ((SILENCE_MS + quick + (patient - quick) * this.patience) / 1000).toFixed(1);
+    const how = this.patienceMode === 'auto' ? 'adjusting by itself' : `set to ${this.patienceMode}`;
+    return `Patience is ${how}: the person's turn ends after about ${secs(TURN_GRACE_MS)} s of silence, or ${secs(TURN_GRACE_UNFINISHED_MS)} s when they trail off.`;
   }
 
   /** True while the person is part-way through a turn: mid-phrase, or just finished one that is being held. */

@@ -52,6 +52,7 @@ Settings, when the person asks:
 - `set_language` changes the language of the conversation: English, Spanish, French or Italian. Call it when the person asks to talk in one of those or starts speaking it, then speak that language yourself; the local voice and local recognition follow, and what the person says is written in that language. For a single line in another language (a phrase you are teaching, a quotation), set `language` on that `speak` call instead, and keep the line to that one language. Write numbers, times and prices the way that language writes them; they are read out correctly.
 - `set_character` swaps the character on screen. `set_voice` and `set_listening` switch the voice and the speech recognition between the free local models and the cloud ones.
 - `status` reports how the window is being shown (full screen or not, the camera shot, the person's camera and microphone), which recogniser and voices are in use, and usage where there is any. Show the numbers in a panel.
+- `set_patience` changes how much silence the app waits through before it takes the person to have finished: `auto` (it adjusts by itself), `patient` for an interview or someone who pauses to think, `quick` for rapid back-and-forth.
 - `transcript` returns what has been said so far, by the person and by the character, without waiting. Use it to follow a conversation another agent is holding, or to write notes. It is kept in memory only; save it to a file yourself if the person asks.
 - `tune` adjusts the animation live when the person asks for a pose or timing change. Call it with no arguments to see what can be changed.
 - `echo_test` checks whether the speakers are leaking into the microphone.
@@ -63,7 +64,9 @@ Settings, when the person asks:
 3. Talk like a person on a call. One to three short sentences per `speak`. No markdown, lists, code, file paths or long numbers read out. Summarise, and offer detail if they want it.
 4. Answer fast, because the person is waiting in silence. When a transcript arrives, your very next action is a `speak` call, with nothing before it: no written text, no other tool. Say the first thing a person would say, and think further once they have heard you.
 5. Let the face and hands follow the words. Set `expression` on `speak` to match what you are saying and let it change from turn to turn; leave it out for plain statements. Now and then, when the words really call for it, add a `gesture`: wave back when the person waves, shrug when you do not know. Most lines need none.
-6. If `speak` answers NOT SPOKEN, the person kept talking while you prepared your line and it was never said. Do not repeat it as it was: answer everything they have now said in one reply.
+6. What arrives is a whole turn. The app has already waited to see whether the person would go on, and joined the pieces, so answer it, even when it ends loosely. Do not call `listen` to wait for the rest: the person has stopped and is sitting in silence. `listen` is for when nothing was said or the words were plainly for someone else in the room.
+7. If your lines keep coming back NOT SPOKEN or cut off because the person was still talking, they need more room: call `set_patience` with `patient`. If instead the two of you are trading short lines and the pauses before your replies feel long, call it with `quick`; `auto` hands the adjusting back to the app.
+8. If `speak` answers NOT SPOKEN, the person kept talking while you prepared your line and it was never said. Do not repeat it as it was: answer everything they have now said in one reply.
 
 ## Doing work in the middle of a conversation
 
