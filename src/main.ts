@@ -916,6 +916,25 @@ renderer.setAnimationLoop(() => {
   renderer.render(scene, camera);
 });
 
+// Full screen: the desktop app's F11, or the browser's. The page only has to notice it, and to
+// notice when the mouse has been still for a few seconds, so the styles can clear the picture.
+{
+  const full = matchMedia('(display-mode: fullscreen)');
+  const noticeFull = () =>
+    document.body.classList.toggle('fullscreen', full.matches || (innerWidth >= screen.width && innerHeight >= screen.height));
+  full.addEventListener('change', noticeFull);
+  window.addEventListener('resize', noticeFull);
+  noticeFull();
+  let still: ReturnType<typeof setTimeout> | undefined;
+  const moved = () => {
+    document.body.classList.remove('still');
+    clearTimeout(still);
+    still = setTimeout(() => document.body.classList.add('still'), 3000);
+  };
+  for (const type of ['mousemove', 'mousedown', 'keydown', 'touchstart']) window.addEventListener(type, moved, { passive: true });
+  moved();
+}
+
 // Debug handle for poking at the scene from the browser console.
 Object.assign(window, { familiar: { scene, camera, speaker, face, stage, eyes, thought, avatar: () => avatar, ghost: () => ghost, walkTo, sitOn, stand: () => posture?.stand() } });
 

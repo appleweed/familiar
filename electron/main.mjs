@@ -100,6 +100,16 @@ function openWindow() {
     webPreferences: { backgroundThrottling: false, preload: extras?.preloadPath },
   });
   extras?.protectWindow?.({ app, Menu }, win);
+  // F11 fills the screen with the picture and no title bar, and F11 or Escape comes back.
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || input.alt || input.control || input.meta) return;
+    if (input.key === 'F11') {
+      win.setFullScreen(!win.isFullScreen());
+      event.preventDefault();
+    } else if (input.key === 'Escape' && win.isFullScreen() && !input.shift) {
+      win.setFullScreen(false);
+    }
+  });
   // Links in panels open in the person's own browser, not inside the app.
   win.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url);
