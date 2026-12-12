@@ -420,26 +420,31 @@ async function buildServer(hub: Hub): Promise<McpServer> {
       title: 'Show an information panel',
       description:
         'Opens a pop-up window beside the character for things better seen than heard: a list, steps, numbers, a ' +
-        'comparison, a short code or command snippet, a name or link to copy. The character turns to look at it. Use ' +
+        'comparison, a short code or command snippet, a name or link to copy, or a picture from a file. The character turns to look at it. Use ' +
         'it at your discretion while talking, say aloud what it is ("I have put the three options on your right"), ' +
         'and do not read it out word for word. Calling it again for the same side replaces that panel. There is one ' +
         'panel per side; close each with hide_panel once the conversation has moved on.',
       inputSchema: {
         side: z.enum(['left', 'right']).describe("Which side of the character, from the viewer's point of view."),
         title: z.string().max(80).optional().describe('Short heading for the panel. Leave out for a bare note.'),
+        image: z
+          .string()
+          .optional()
+          .describe('Full path to a .png, .jpg or .webp file on this machine to show at the top of the panel: a render, a reference picture, a screenshot.'),
         content: z
           .string()
-          .min(1)
           .max(4000)
+          .optional()
           .describe(
             'What to display, as light Markdown: paragraphs, "- " bullets, "1. " steps, "## " subheadings, ' +
               '"| a | b |" tables, **bold**, inline code in backticks and fenced code blocks. Keep it scannable: a few lines, not an essay.',
           ),
       },
     },
-    async ({ side, title, content }) => {
+    async ({ side, title, content, image }) => {
       try {
-        hub.showPanel(side, title, content);
+        if (!content?.trim() && !image) return failure(new Error('Give the panel some content, an image, or both.'));
+        hub.showPanel(side, title, content ?? '', image ? registerAsset(image, 'image') : undefined);
         return text(`Panel shown on the ${side}.`);
       } catch (err) {
         return failure(err);

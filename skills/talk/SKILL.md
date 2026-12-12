@@ -27,7 +27,7 @@ Speaking and listening:
 
 Showing things:
 
-- `show_panel` opens a panel beside the character for things better seen than heard; `hide_panel` closes it.
+- `show_panel` opens a panel beside the character for things better seen than heard, and can show a picture from a file (a render, a reference, a screenshot); `hide_panel` closes it.
 - `show_object`, `remove_object`, `play_effect`, `play_sound`, `stop_sound` and `set_backdrop` bring 3D models, particle effects, sounds and a scene picture into the view. Objects stand on the floor at real size by default, so several of them make a scene.
 - `set_camera` switches between the talking close-up and a wide shot of the room.
 

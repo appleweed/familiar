@@ -71,6 +71,19 @@ export function renderMarkdown(source: string): string {
   return out.join('');
 }
 
+/** The panel's content: the picture, if there is one, then the text. The picture's address is one the app made itself. */
+function fill(body: HTMLElement, content: string, image?: string): void {
+  body.innerHTML = renderMarkdown(content);
+  if (image) {
+    const img = document.createElement('img');
+    img.className = 'popup-image';
+    img.alt = '';
+    img.src = image;
+    body.prepend(img);
+  }
+  stagger(body);
+}
+
 /** Numbers each piece of the content, so the style sheet can bring them in one after another. */
 function stagger(body: HTMLElement): void {
   [...body.children].forEach((child, i) => (child as HTMLElement).style.setProperty('--i', String(Math.min(i, 14))));
@@ -99,7 +112,7 @@ export class Panels {
   }
 
   /** Opens a panel, or swaps the content of one already showing on that side. */
-  show(side: Side, title: string | undefined, content: string): void {
+  show(side: Side, title: string | undefined, content: string, image?: string): void {
     const existing = this.open.get(side);
     if (existing) {
       // Same window, new content: dip the body instead of re-opening the frame.
@@ -109,8 +122,8 @@ export class Panels {
       setTimeout(() => {
         heading.textContent = title ?? '';
         existing.classList.toggle('untitled', !title);
-        body.innerHTML = renderMarkdown(content);
-        stagger(body);
+        fill(body, content, image);
+        existing.classList.toggle('pictured', Boolean(image));
         body.scrollTop = 0;
         body.classList.remove('swapping');
       }, 160);
@@ -127,8 +140,8 @@ export class Panels {
       '<button class="popup-close" type="button" aria-label="Close" title="Close (Esc)">×</button></header>' +
       '<div class="popup-body"></div>';
     el.querySelector('.popup-title')!.textContent = title ?? '';
-    el.querySelector('.popup-body')!.innerHTML = renderMarkdown(content);
-    stagger(el.querySelector<HTMLElement>('.popup-body')!);
+    fill(el.querySelector<HTMLElement>('.popup-body')!, content, image);
+    el.classList.toggle('pictured', Boolean(image));
     el.querySelector('.popup-close')!.addEventListener('click', () => this.dismiss(side));
     this.host.append(el);
     this.open.set(side, el);

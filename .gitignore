@@ -18,3 +18,5 @@ settings.json
 app-data/
 # Changes to a character's tuning made in an installed copy
 character-tuning/
+# Key for OpenRouter, used by tools on this computer only
+.openrouter.env

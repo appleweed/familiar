@@ -772,7 +772,7 @@ function connectLink(): void {
     let msg: {
       type?: string; id?: number; text?: string; state?: AvatarState; expression?: string; gesture?: string; long?: boolean;
       side?: Side | 'all'; title?: string; content?: string;
-      op?: string; name?: string; url?: string; req?: number; what?: string; move?: string; by?: string; saved?: string | null;
+      op?: string; name?: string; url?: string; req?: number; what?: string; move?: string; by?: string; saved?: string | null; image?: string;
     };
     try {
       msg = JSON.parse(String(ev.data));
@@ -783,7 +783,7 @@ function connectLink(): void {
       const known = EXPRESSIONS.find((e) => e === msg.expression);
       handleSpeak(msg.id, msg.text, known ?? guessExpression(msg.text), GESTURES.find((g) => g === msg.gesture));
     } else if (msg.type === 'panel' && (msg.side === 'left' || msg.side === 'right') && typeof msg.content === 'string') {
-      panels.show(msg.side, msg.title || undefined, msg.content);
+      panels.show(msg.side, msg.title || undefined, msg.content, typeof msg.image === 'string' && msg.image.startsWith('/asset/') ? msg.image : undefined);
     } else if (msg.type === 'panel-close') {
       panels.hide(msg.side === 'left' || msg.side === 'right' ? msg.side : 'all');
     } else if (msg.type === 'echo-test' && typeof msg.id === 'number' && typeof msg.text === 'string') {

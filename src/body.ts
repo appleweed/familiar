@@ -208,6 +208,15 @@ export class Body {
     return this.accent.chin;
   }
 
+  /**
+   * A hand is up by the face: positive when it is the character's left hand, negative for the right,
+   * growing to 1 as the hand arrives. The head must not turn into it.
+   */
+  get handAtFace(): number {
+    const near = (form: ArmForm, amount: number) => (form === 'chin' || form === 'clasp' ? Math.min(1, amount / 0.55) : 0);
+    return near(this.formNameL, this.gestureL) - near(this.formNameR, this.gestureR);
+  }
+
   private begin(name: ActName, size: number, time: number, hold: number): void {
     const act: Act = ACTS[name];
     this.lastAct = name;

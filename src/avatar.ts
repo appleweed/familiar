@@ -559,6 +559,15 @@ export class Avatar {
       a * Math.sin(time * 0.43) + a * 0.4 * Math.sin(time * 1.17) + talk * Math.sin(time * 2.3) + this.headYaw,
       a * 0.4 * Math.sin(time * 0.59) + this.body.headTilt,
     );
+    // A hand by the face: the head may turn away from it but not into it, or the finger goes through the cheek.
+    // The eyes still go where the head meant to, since the drift below counts the turn that was held back.
+    const hand = this.body.handAtFace;
+    if (hand !== 0) {
+      const side = Math.sign(hand);
+      const toward = this.swayEuler.y * side;
+      const most = 0.02;
+      if (toward > most) this.swayEuler.y = side * (most + (toward - most) * (1 - Math.abs(hand)));
+    }
     // How far the head has drifted off the person, apart from any turn it means to make.
     this.headDriftYaw = this.swayEuler.y - this.headYaw;
     this.headDriftPitch = this.swayEuler.x;

@@ -458,7 +458,7 @@ export class Hub {
     }
   }
 
-  private readonly panels = new Map<PanelSide, { title?: string; content: string }>();
+  private readonly panels = new Map<PanelSide, { title?: string; content: string; image?: string }>();
   private readonly dismissed: PanelSide[] = [];
 
   private requireOpenPage(): void {
@@ -468,10 +468,10 @@ export class Hub {
   }
 
   /** Opens an information panel beside the character, or replaces the one on that side. */
-  showPanel(side: PanelSide, title: string | undefined, content: string): void {
+  showPanel(side: PanelSide, title: string | undefined, content: string, image?: string): void {
     this.requireOpenPage();
-    this.panels.set(side, { title, content });
-    this.send({ type: 'panel', side, title, content });
+    this.panels.set(side, { title, content, image });
+    this.send({ type: 'panel', side, title, content, image });
   }
 
   /** Closes one panel or all of them. Returns the sides that were showing. */
