@@ -33,7 +33,18 @@ export interface StageObject {
   place: string;
   size: number;
   spin: boolean;
-  floor?: { x: number; z: number; turn: number; scale: number };
+  floor?: { x: number; z: number; turn: number; scale: number; on?: string };
+}
+
+/** What the page found in a scene it loaded. */
+export interface SceneInfo {
+  /** Named places to walk to. */
+  places: string[];
+  /** Metres across and deep. */
+  width: number;
+  depth: number;
+  /** False when no floor to stand on was found in it. */
+  walkable: boolean;
 }
 
 export type AvatarState = 'idle' | 'listening' | 'thinking' | 'speaking';
@@ -162,7 +173,10 @@ export class Hub {
       // A reloaded page starts empty: put back whatever the agent has on show.
       for (const [side, panel] of this.panels) ws.send(JSON.stringify({ type: 'panel', side, ...panel }));
       ws.send(JSON.stringify({ type: 'stage', op: 'tune', reset: true, values: tuningOverrides(this.character) }));
+      if (this.scene) ws.send(JSON.stringify({ type: 'stage', op: 'scene', ...this.scene }));
       for (const object of this.objects.values()) ws.send(JSON.stringify({ type: 'stage', op: 'object', ...object }));
+      for (const [id, to] of this.company) ws.send(JSON.stringify({ type: 'stage', op: 'company', id, ...to }));
+      if (this.cameraNow) ws.send(JSON.stringify({ type: 'stage', op: 'camera', ...this.cameraNow }));
       // The game comes back too, though from its beginning: a page's own state does not survive a reload.
       if (this.game) ws.send(JSON.stringify({ type: 'game', op: 'open', ...this.game, saved: loadSaved(this.game) }));
       if (this.ears) ws.send(JSON.stringify({ type: 'stage', op: 'ears', provider: this.ears }));
@@ -178,7 +192,7 @@ export class Hub {
           req?: number; ok?: boolean; wake?: boolean; language?: string | null; kilobytes?: number;
           fullscreen?: boolean;
           shot?: string;
-          note?: string;
+          note?: string; looks?: unknown[]; current?: unknown; url?: string; places?: unknown; width?: number; depth?: number; walkable?: boolean;
         };
         try {
           msg = JSON.parse(raw.toString());
@@ -202,6 +216,17 @@ export class Hub {
           this.character = msg.character.slice(0, 40);
           // Each character has its own tuning: put the last one's back to the defaults and apply this one's.
           this.send({ type: 'stage', op: 'tune', reset: true, values: tuningOverrides(this.character) });
+        } else if (msg.type === 'scene-ready' && typeof msg.url === 'string' && msg.url === this.scene?.url) {
+          this.sceneInfo = {
+            places: Array.isArray(msg.places) ? msg.places.slice(0, 80).map((p: unknown) => String(p).slice(0, 40)) : [],
+            width: Number(msg.width) || 0,
+            depth: Number(msg.depth) || 0,
+            walkable: msg.walkable === true,
+          };
+        } else if (msg.type === 'character-looks' && Array.isArray(msg.looks)) {
+          this.lookList = msg.looks.slice(0, 60).map((l: unknown) => String(l).slice(0, 80));
+          const current = msg.current && typeof msg.current === 'object' ? (msg.current as Record<string, unknown>) : {};
+          this.lookNow = Object.entries(current).slice(0, 20).map(([group, choice]) => `${group.slice(0, 40)}: ${String(choice).slice(0, 40)}`);
         } else if (msg.type === 'camera') {
           this.cameraOn = Boolean(msg.on);
           if (!this.cameraOn) this.present = null;
@@ -504,6 +529,9 @@ export class Hub {
 
   /** The character on screen, as the page last reported it. */
   private character: string | null = null;
+  /** The looks the character on screen can be given, and those it has on, as the page last reported them. */
+  private lookList: string[] = [];
+  private lookNow: string[] = [];
   private roleTold = '';
 
   /**
@@ -545,6 +573,54 @@ export class Hub {
     this.requireOpenPage();
     this.ears = provider || null;
     this.send({ type: 'stage', op: 'ears', provider });
+  }
+
+  /** The looks the character on screen offers, and the ones on now. */
+  lookChoices(): { all: string[]; current: string[] } {
+    this.requireOpenPage();
+    return { all: [...this.lookList], current: [...this.lookNow] };
+  }
+
+  /** Puts looks on the character on screen, by name. */
+  setLooks(looks: string[]): void {
+    this.requireOpenPage();
+    this.send({ type: 'stage', op: 'look', looks });
+  }
+
+  /** The camera shot last asked for, replayed to a page that reconnects. */
+  private cameraNow: object | null = null;
+
+  setCamera(payload: { shot?: string; compose?: object; seconds?: number }): void {
+    this.requirePage();
+    // The time is for getting there once, not for a page that opens later.
+    this.cameraNow = { shot: payload.shot, compose: payload.compose };
+    this.send({ type: 'stage', op: 'camera', ...payload });
+  }
+
+  /** Other characters in the room, by id, and where each was last sent: replayed to a page that reconnects. */
+  private readonly company = new Map<string, { at?: string; sit?: string; activity?: string; looks?: string[] }>();
+
+  companyNames(): string[] {
+    return [...this.company.keys()];
+  }
+
+  /** Brings another character into the room, or redirects one already there. */
+  direct(id: string, to: { at?: string; sit?: string; activity?: string; looks?: string[] }): void {
+    this.requireOpenPage();
+    const was = this.company.get(id) ?? {};
+    // A new place replaces the old one; what is not mentioned stays as it was.
+    const place = to.at || to.sit ? { at: to.at, sit: to.sit } : { at: was.at, sit: was.sit };
+    this.company.set(id, { ...place, activity: to.activity ?? was.activity, looks: to.looks ?? was.looks });
+    this.send({ type: 'stage', op: 'company', id, ...to });
+  }
+
+  /** Sends one of them out, or all. Returns who went. */
+  dismiss(id: string | 'all'): string[] {
+    this.requireOpenPage();
+    const gone = id === 'all' ? [...this.company.keys()] : this.company.has(id) ? [id] : [];
+    for (const g of gone) this.company.delete(g);
+    if (gone.length) this.send({ type: 'stage', op: 'company-leave', id });
+    return gone;
   }
 
   /** Swaps the character on screen for another of the built-in ones. */
@@ -630,6 +706,40 @@ export class Hub {
     });
   }
 
+  // The place the characters are in, when the agent has opened one. Kept for a page that reloads.
+  private scene: { url: string; light: number; studio: number } | null = null;
+  private sceneInfo: SceneInfo | null = null;
+
+  /** Opens a scene and waits a while for the page to say what is in it; null when it has not said yet. */
+  async showScene(url: string, light: number, studio: number): Promise<SceneInfo | null> {
+    this.requireOpenPage();
+    this.scene = { url, light, studio };
+    this.sceneInfo = null;
+    const problems = this.problems.length;
+    this.send({ type: 'stage', op: 'scene', ...this.scene });
+    for (let i = 0; i < 80 && !this.sceneInfo && this.problems.length === problems; i++) await new Promise((r) => setTimeout(r, 250));
+    return this.sceneInfo;
+  }
+
+  /** Returns false when no scene was open. */
+  removeScene(): boolean {
+    this.requireOpenPage();
+    const was = this.scene !== null;
+    this.scene = null;
+    this.sceneInfo = null;
+    this.send({ type: 'stage', op: 'scene-remove' });
+    return was;
+  }
+
+  /** What the open scene has in it, once the page has loaded it. */
+  get sceneNow(): SceneInfo | null {
+    return this.scene ? this.sceneInfo : null;
+  }
+
+  get inScene(): boolean {
+    return this.scene !== null;
+  }
+
   showObject(object: StageObject): void {
     this.requireOpenPage();
     this.objects.set(object.name, object);
@@ -643,6 +753,11 @@ export class Hub {
     for (const n of gone) this.objects.delete(n);
     this.send({ type: 'stage', op: 'remove', name });
     return gone;
+  }
+
+  /** Where an object standing in the room is, for putting another on top of it. */
+  objectFloor(name: string): { x: number; z: number } | undefined {
+    return this.objects.get(name)?.floor;
   }
 
   objectNames(): string[] {

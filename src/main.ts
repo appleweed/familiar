@@ -5,6 +5,7 @@ import { Ears, type EarsHandlers, type Listener } from './ears';
 import { Eyes } from './eyes';
 import { Locomotion } from './locomotion';
 import { Posture } from './posture';
+import { Company, type Activity } from './company';
 import { Quality } from './quality';
 import { ScribeEars } from './ears-scribe';
 import { Panels, type Side } from './panels';
@@ -20,6 +21,7 @@ import { ThoughtBubble } from './thought';
 import { Speaker } from './speech';
 import { T, applyTune, boneOffsets, resetTuning } from './tuning';
 import { EFFECTS, PLACES, Stage, type Effect, type Place } from './stage';
+import { Scenery, type Spot } from './scenery';
 import { openConnect, openConnectOnce } from './connect';
 
 type AvatarState = 'idle' | 'listening' | 'thinking' | 'speaking';
@@ -60,8 +62,22 @@ scene.environmentIntensity = 0.45;
 
 // Portrait lighting, aimed at chest height on a standing character.
 const AIM = new THREE.Vector3(0, 1.3, 0);
+const studioLights: Array<[THREE.DirectionalLight, number]> = [];
+/** Turns the studio's own lighting up or down: 1 is the portrait light, 0 leaves only a scene's lamps. */
+let studioLevel = 1;
+function setStudio(level: number): void {
+  studioLevel = level;
+  applyLighting();
+}
+/** Sets every light from the studio level and the lighting settings, which the tune tool changes live. */
+function applyLighting(): void {
+  studioLights.forEach(([l, full], i) => (l.intensity = full * studioLevel * (i === 0 ? T.key_light : i === 1 ? T.fill_light : T.rim_light)));
+  scene.environmentIntensity = 0.45 * studioLevel * T.room_light;
+  renderer.toneMappingExposure = EXPOSURE * T.exposure;
+}
 function light(color: number, intensity: number, x: number, y: number, z: number): THREE.DirectionalLight {
   const l = new THREE.DirectionalLight(color, intensity);
+  studioLights.push([l, intensity]);
   l.position.set(x, y, z);
   l.target.position.copy(AIM);
   scene.add(l, l.target);
@@ -90,6 +106,9 @@ light(0xa9c4ff, 0.55, -2.2, 1.4, 2.2);
 light(0xbfd4ff, 2.4, -1.8, 2.6, -2.6);
 light(0xffd2a8, 1.4, 2.2, 2.0, -2.4);
 
+const EXPOSURE = renderer.toneMappingExposure;
+applyLighting();
+
 const camera = new THREE.PerspectiveCamera(28, 1, 0.01, 1000);
 
 const speaker = new Speaker();
@@ -109,8 +128,70 @@ const closeOffset = new THREE.Vector3(0, 1.3, 0);
 const headOffset = new THREE.Vector3();
 const headNow = new THREE.Vector3();
 let closeRadius = 0.45;
-const view = { center: new THREE.Vector3(0, 1.3, 0), radius: 0.45 };
-const wanted = { center: new THREE.Vector3(), radius: 0 };
+const view = { center: new THREE.Vector3(0, 1.3, 0), radius: 0.45, yaw: 0, pitch: 0 };
+const wanted = { center: new THREE.Vector3(), radius: 0, yaw: 0, pitch: 0 };
+/**
+ * A shot the agent has composed: what to look at, how tightly, and from where. While one is on it
+ * holds, following its subject, until another shot is asked for; close and wide are the two that
+ * move by themselves.
+ */
+interface Composed {
+  /** "me", "room", another character's id, or an object's name. */
+  on: string;
+  framing: 'face' | 'close' | 'waist' | 'full';
+  /** Radians round the subject from its front, and above level. */
+  angle: number;
+  tilt: number;
+  zoom: number;
+  raise: number;
+}
+let composed: Composed | undefined;
+/** Until when a composed shot's subject is waited for, on the render clock; 0 once it has been seen. */
+let composedBy = 0;
+/** How long the move to the shot now asked for should take, in seconds; 0 leaves it to the usual pace. */
+let moveSeconds = 0;
+const subjectAt = new THREE.Vector3();
+
+/** Where a composed shot looks and how much it takes in, or false when its subject is not there. */
+function aimComposed(c: Composed): boolean {
+  let facing = 0;
+  const who = c.on === 'me' ? avatar : company.get(c.on)?.avatar;
+  if (who) {
+    const h = who.height;
+    const head = who.headPosition(subjectAt);
+    facing = who.root.rotation.y;
+    if (c.framing === 'face') {
+      wanted.center.copy(head).y += 0.055 * h;
+      wanted.radius = 0.1 * h;
+    } else if (c.framing === 'waist') {
+      wanted.center.copy(head).y -= 0.13 * h;
+      wanted.radius = 0.3 * h;
+    } else if (c.framing === 'full') {
+      // Seated or standing: from the floor to the top of the head.
+      const top = head.y + 0.13 * h;
+      wanted.center.set((head.x + who.root.position.x) / 2, top / 2, (head.z + who.root.position.z) / 2);
+      wanted.radius = Math.max(top * 0.6, 0.35 * h);
+    } else if (who === avatar) {
+      wanted.center.copy(head).add(headOffset);
+      wanted.radius = closeRadius;
+    } else {
+      wanted.center.copy(head).y -= 0.035 * h;
+      wanted.radius = 0.17 * h;
+    }
+  } else if (c.on !== 'room') {
+    const thing = stage.objectView(c.on);
+    if (!thing) return false;
+    wanted.center.copy(thing.center);
+    wanted.radius = thing.radius * 1.05;
+    facing = thing.turn;
+  }
+  // "room" keeps the wide framing already worked out, seen from another side.
+  wanted.center.y += c.raise;
+  wanted.radius /= c.zoom;
+  wanted.yaw = facing + c.angle;
+  wanted.pitch = c.tilt;
+  return true;
+}
 /** The shot the agent asked for: close on the character, or wide on the whole scene. */
 let shot: 'close' | 'wide' = 'close';
 /** A wide shot is also held until this time (seconds on the render clock) after something is placed in the room. */
@@ -130,15 +211,36 @@ function updateCamera(dt: number, snap = false): void {
   if (!avatar) return;
   const pos = avatar.root.position;
   const walking = walker !== undefined && (walker.moving || walker.settledFor < SETTLE || posture?.transitioning === true);
-  if (walker && (walking || shot === 'wide' || now < wideUntil)) {
+  wanted.yaw = wanted.pitch = 0;
+  const roomShot = composed?.on === 'room';
+  if (walker && (roomShot || (!composed && (walking || shot === 'wide' || now < wideUntil)))) {
     // Everything that should be in frame: the character, where it is going, and what stands in the room.
     const h = avatar.height;
-    let minX = Math.min(pos.x, walker.target.x);
-    let maxX = Math.max(pos.x, walker.target.x);
-    let minZ = Math.min(pos.z, walker.target.z);
-    let maxZ = Math.max(pos.z, walker.target.z);
+    // In a scene the walk may be long: the camera goes with the character, looking a little ahead.
+    const AHEAD = 2.5;
+    const tx = scenery ? THREE.MathUtils.clamp(walker.target.x, pos.x - AHEAD, pos.x + AHEAD) : walker.target.x;
+    const tz = scenery ? THREE.MathUtils.clamp(walker.target.z, pos.z - AHEAD, pos.z + AHEAD) : walker.target.z;
+    let minX = Math.min(pos.x, tx);
+    let maxX = Math.max(pos.x, tx);
+    let minZ = Math.min(pos.z, tz);
+    let maxZ = Math.max(pos.z, tz);
     let top = h;
-    const room = walking && shot !== 'wide' && now >= wideUntil ? undefined : stage.floorExtent();
+    const whole = roomShot || !(walking && shot !== 'wide' && now >= wideUntil);
+    const around = { minX: pos.x, maxX: pos.x, minZ: pos.z, maxZ: pos.z, top: h };
+    // A scene is too big to take in whole: the wide shot there is the character and who is near.
+    const room = whole ? (scenery ? around : (stage.floorExtent() ?? (company.present.length ? around : undefined))) : undefined;
+    for (const other of room ? company.present : []) {
+      if (scenery && other.avatar.root.position.distanceTo(pos) > 6) continue;
+      for (const at of [other.avatar.root.position, other.walker.target]) {
+        // Off the side, waiting to walk in, is not part of the picture.
+        const x = scenery ? at.x : THREE.MathUtils.clamp(at.x, -3, 3);
+        minX = Math.min(minX, x);
+        maxX = Math.max(maxX, x);
+        minZ = Math.min(minZ, at.z);
+        maxZ = Math.max(maxZ, at.z);
+      }
+      top = Math.max(top, other.avatar.height);
+    }
     if (room) {
       minX = Math.min(minX, room.minX);
       maxX = Math.max(maxX, room.maxX);
@@ -148,21 +250,43 @@ function updateCamera(dt: number, snap = false): void {
     }
     wanted.center.set((minX + maxX) / 2, top * 0.52, (minZ + maxZ) / 2);
     wanted.radius = Math.max(top * 0.62, Math.hypot(maxX - minX, maxZ - minZ) / 2 + h * 0.45);
+    if (scenery) {
+      // From above head height, to see over what is near and down into the room.
+      wanted.pitch = 0.5;
+      if (shot === 'wide' && !walking) wanted.radius = Math.max(wanted.radius, h * 1.5);
+    }
   } else {
     wanted.center.copy(avatar.headPosition(headNow)).add(headOffset);
     wanted.radius = closeRadius;
   }
-  // Pull back briskly so the first step is seen; move in more gently.
-  const k = snap ? 1 : 1 - Math.exp(-dt * (wanted.radius > view.radius ? T.camera_pull_back_rate : T.camera_push_in_rate));
+  // A subject that has gone (a helper sent away, an object removed) gives the camera back.
+  // One still on its way in (the scene put back on a page that has just opened) is waited for.
+  if (composed) {
+    if (aimComposed(composed)) composedBy = 0;
+    else if (composedBy && now < composedBy) wanted.yaw = wanted.pitch = 0;
+    else composed = undefined;
+  }
+  // Pull back briskly so the first step is seen; move in more gently. A move with a time asked
+  // for is all but there when the time is up.
+  const rate = moveSeconds > 0 ? 3.5 / moveSeconds : wanted.radius > view.radius ? T.camera_pull_back_rate : T.camera_push_in_rate;
+  const k = snap ? 1 : 1 - Math.exp(-dt * rate);
   view.center.lerp(wanted.center, k);
   view.radius += (wanted.radius - view.radius) * k;
+  // Round the short way.
+  view.yaw += Math.atan2(Math.sin(wanted.yaw - view.yaw), Math.cos(wanted.yaw - view.yaw)) * k;
+  view.pitch += (wanted.pitch - view.pitch) * k;
   const dist = distanceFor(view.radius);
-  camera.position.set(view.center.x, view.center.y, view.center.z + dist);
+  const level = Math.cos(view.pitch) * dist;
+  camera.position.set(view.center.x + Math.sin(view.yaw) * level, Math.max(0.05, view.center.y + Math.sin(view.pitch) * dist), view.center.z + Math.cos(view.yaw) * level);
   camera.near = dist / 100;
   camera.far = dist * 100;
   camera.lookAt(view.center);
   camera.updateProjectionMatrix();
+  // Walls between the camera and who it is looking at step out of the way.
+  scenery?.update(performance.now() / 1000);
+  scenery?.reveal(camera.position, [avatar.headPosition(revealAt), view.center], now);
 }
+const revealAt = new THREE.Vector3();
 
 /** Tells the stage where the home close-up is, so places beside the character can be laid out in it. */
 function setHome(): void {
@@ -171,6 +295,89 @@ function setHome(): void {
 }
 
 const WALK_PLACES: Record<string, [number, number]> = { center: [0, 0], left: [-1.4, 0], right: [1.4, 0], back: [0, -1.8] };
+
+/** The place the characters are in, when one has been loaded: rooms and walls to find a way through. */
+/** Objects asked to go while someone was still getting up from them. */
+const removals: string[] = [];
+let scenery: Scenery | undefined;
+let sceneryUrl = '';
+/** Counts scene loads, so that one overtaken by a later one is dropped. */
+let sceneLoads = 0;
+
+/**
+ * Somewhere in the scene, by the name it was given there or as "x, z" in metres. The room's own
+ * names (center, left, right, back) are measured from the scene's start.
+ */
+function sceneSpot(place: string): Spot | undefined {
+  if (!scenery) return undefined;
+  const name = place.trim().toLowerCase().replace(/_/g, ' ');
+  const named = scenery.places.get(name);
+  if (named) return named;
+  const at = /^(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)$/.exec(name);
+  if (at) return { x: Number(at[1]), z: Number(at[2]), turn: 0 };
+  const room = WALK_PLACES[name];
+  const start = scenery.places.get('start') ?? { x: 0, z: 0, turn: 0 };
+  return room ? { x: start.x + room[0], z: start.z + room[1], turn: 0 } : undefined;
+}
+
+/** Opens a scene: loads it, puts the characters in it and tells the server what is there. */
+async function openScene(url: string, light: number, studio: number): Promise<void> {
+  const mine = ++sceneLoads;
+  let next: Scenery;
+  try {
+    next = await Scenery.load(getLoader(renderer), url, light);
+  } catch (err) {
+    if (mine === sceneLoads) sendLink({ type: 'stage-problem', message: `The scene could not be loaded: ${err instanceof Error ? err.message : String(err)}` });
+    return;
+  }
+  if (mine !== sceneLoads) return next.dispose();
+  closeScene();
+  scenery = next;
+  sceneryUrl = url;
+  scene.add(next.root);
+  // The scene has its own floor to catch shadows, and its own light: the studio's is turned to suit.
+  floor.visible = false;
+  setStudio(studio);
+  const route = (fx: number, fz: number, tx: number, tz: number) => next.route(fx, fz, tx, tz);
+  if (walker) walker.route = route;
+  company.setScene(route, next.places.get('entrance') ?? next.places.get('start'));
+  const start = next.places.get('start') ?? { x: 0, z: 0, turn: 0 };
+  const stand = next.nearest(start.x, start.z);
+  if (stand && walker && !posture?.active) walker.place(stand[0], stand[1], start.turn);
+  // It builds itself up around the character, but not until the heavy work is over: preparing a big
+  // place to be drawn stops the picture for a moment, and the build-up would be over before anyone saw it.
+  next.arrive(stand?.[0] ?? start.x, stand?.[1] ?? start.z);
+  updateCamera(0, true);
+  void renderer
+    .compileAsync(scene, camera)
+    .catch(() => undefined)
+    .then(async () => {
+      for (let i = 0; i < 4; i++) await new Promise((done) => requestAnimationFrame(done));
+      next.begin(performance.now() / 1000);
+    });
+  sendLink({
+    type: 'scene-ready',
+    url,
+    places: [...next.places.keys()].filter((n) => n !== 'start' && n !== 'entrance'),
+    width: next.size.width,
+    depth: next.size.depth,
+    walkable: stand !== undefined,
+  });
+}
+
+function closeScene(): void {
+  if (!scenery) return;
+  scenery.dispose();
+  scenery = undefined;
+  sceneryUrl = '';
+  floor.visible = true;
+  setStudio(1);
+  if (walker) {
+    walker.route = undefined;
+    if (!posture?.active) walker.place(0, 0);
+  }
+  company.setScene(undefined, undefined);
+}
 
 function walkTo(place: string): void {
   // Seated: get up first, then go.
@@ -188,6 +395,11 @@ function sitOn(name: string): void {
 
 function walkNow(place: string): void {
   if (!walker || !avatar) return;
+  const inScene = sceneSpot(place);
+  if (inScene) {
+    walker.walkTo(inScene.x, inScene.z, inScene.turn);
+    return;
+  }
   const spot = WALK_PLACES[place];
   if (spot) {
     walker.walkTo(spot[0], spot[1]);
@@ -200,7 +412,61 @@ function walkNow(place: string): void {
   }
   // Stop beside the object, on whichever side is nearer.
   const side = avatar.root.position.x <= object.x ? -1 : 1;
-  walker.walkTo(object.x + side * 0.55, Math.min(0, object.z));
+  walker.walkTo(object.x + side * 0.55, scenery ? object.z : Math.min(0, object.z));
+}
+
+/** A place by name, or beside an object, as a spot on the floor for someone coming from `fromX`. */
+function spotFor(place: string, fromX: number): [number, number] | undefined {
+  const inScene = sceneSpot(place);
+  if (inScene) return [inScene.x, inScene.z];
+  const spot = WALK_PLACES[place];
+  if (spot) return spot;
+  const object = stage.objectPosition(place);
+  if (!object) return undefined;
+  const side = fromX <= object.x ? -1 : 1;
+  return [object.x + side * 0.55, scenery ? object.z : Math.min(0, object.z)];
+}
+
+/** Brings another character into the room, or gives one already there something else to do. */
+async function directCompanion(msg: Record<string, unknown>): Promise<void> {
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  const problem = (message: string) => sendLink({ type: 'stage-problem', message });
+  // A scene replayed to a page that has just opened arrives before the page knows its characters,
+  // and a seat shown a moment ago may still be loading: give both a little time.
+  const soon = async (ready: () => boolean) => {
+    for (let i = 0; i < 40 && !ready(); i++) await new Promise((r) => setTimeout(r, 250));
+  };
+  await soon(() => available.length > 0);
+  const character = available.find((c) => c.id === str(msg.id));
+  if (!character) return problem(`There is no character called "${str(msg.id)}" in this copy of the app.`);
+  const at = str(msg.at);
+  const seatName = str(msg.sit);
+  if (seatName) await soon(() => stage.objectOnFloor(seatName) !== undefined);
+  const seat = seatName ? stage.objectOnFloor(seatName) : undefined;
+  if (seatName && !seat) return problem(`There is no object called "${seatName}" standing on the floor to sit on.`);
+  // In from the side nearer to where it is going.
+  const goingX = seat?.x ?? spotFor(at || 'right', 0)?.[0] ?? 1.4;
+  let one;
+  try {
+    one = await company.bring(character, goingX < 0 ? -1 : 1);
+  } catch (err) {
+    return problem(`Could not load ${character.name}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (!one) return;
+  for (const look of Array.isArray(msg.looks) ? msg.looks.map(String) : []) {
+    if (!one.avatar.looks.choose(look)) problem(`${character.name} has no look called "${look}". It has: ${one.avatar.looks.names.join('; ') || 'only the one'}.`);
+  }
+  if (msg.activity === 'idle' || msg.activity === 'typing') one.activity = msg.activity as Activity;
+  const fresh = Math.abs(one.avatar.root.position.x) > 3.5;
+  if (seat) {
+    if (!one.sit(seat)) problem(`${character.name} has no sitting animation loaded.`);
+  } else if (at || fresh) {
+    const spot = spotFor(at || 'right', one.avatar.root.position.x);
+    if (!spot) return problem(`There is no place or object called "${at}" to walk to.`);
+    one.walkTo(spot[0], spot[1]);
+  }
+  // Show the room while it finds its place.
+  wideUntil = now + 7;
 }
 
 // Objects, effects, sounds and backdrop the agent brings in.
@@ -230,17 +496,39 @@ function handleStage(msg: Record<string, unknown>): void {
   if (msg.op === 'object' && ours && str(msg.name)) {
     const place = PLACES.find((p) => p === msg.place) ?? 'right';
     const f = msg.floor as Record<string, unknown> | undefined;
-    const floor = f && typeof f === 'object' ? { x: num(f.x, 0), z: num(f.z, 0), turn: num(f.turn, 0), scale: num(f.scale, 1) } : undefined;
+    const floor = f && typeof f === 'object' ? { x: num(f.x, 0), z: num(f.z, 0), turn: num(f.turn, 0), scale: num(f.scale, 1), on: str(f.on) || undefined } : undefined;
     void stage.showObject({ name: str(msg.name), url, place: place as Place, size: num(msg.size, 0.36), spin: msg.spin === true, floor });
     // Show the room for a moment, so the new arrival is seen in place.
     if (floor) wideUntil = now + 4.5;
   } else if (msg.op === 'camera') {
-    shot = msg.shot === 'wide' ? 'wide' : 'close';
+    moveSeconds = num(msg.seconds, 0);
     wideUntil = 0;
+    const c = msg.compose as Record<string, unknown> | undefined;
+    if (c && typeof c === 'object') {
+      const framing = (['face', 'close', 'waist', 'full'] as const).find((f) => f === c.framing) ?? 'close';
+      const rad = THREE.MathUtils.degToRad;
+      composed = {
+        on: str(c.on, 'me'),
+        framing,
+        angle: rad(THREE.MathUtils.clamp(num(c.angle, 0), -180, 180)),
+        tilt: rad(THREE.MathUtils.clamp(num(c.tilt, 0), -60, 80)),
+        zoom: THREE.MathUtils.clamp(num(c.zoom, 1), 0.2, 8),
+        raise: THREE.MathUtils.clamp(num(c.raise, 0), -2, 2),
+      };
+      // Its subject may still be loading: the server has checked that it is meant to be there.
+      composedBy = now + 20;
+    } else {
+      composed = undefined;
+      shot = msg.shot === 'wide' ? 'wide' : 'close';
+    }
   } else if (msg.op === 'ears') {
     ears.setProvider?.(str(msg.provider));
   } else if (msg.op === 'character') {
     if (!chooseCharacter(str(msg.id))) sendLink({ type: 'stage-problem', message: `There is no character called "${str(msg.id)}" in this copy of the app.` });
+  } else if (msg.op === 'look') {
+    for (const name of Array.isArray(msg.looks) ? msg.looks.map(String) : []) {
+      if (!chooseLook(name)) sendLink({ type: 'stage-problem', message: `This character has no look called "${name}".` });
+    }
   } else if (msg.op === 'voice') {
     speaker.setVoice(str(msg.provider), str(msg.voice) || undefined);
   } else if (msg.op === 'tune') {
@@ -249,14 +537,25 @@ function handleStage(msg: Record<string, unknown>): void {
     // A full set, for the character now on screen: nothing of the last character's carries over.
     if (msg.reset === true) resetTuning();
     for (const [key, value] of Object.entries(values)) applyTune(key, typeof value === 'number' && Number.isFinite(value) ? value : null);
+  } else if (msg.op === 'company') {
+    void directCompanion(msg);
+  } else if (msg.op === 'company-leave') {
+    if (company.dismiss(str(msg.id, 'all')).length) wideUntil = now + 5;
   } else if (msg.op === 'sit') {
     sitOn(str(msg.on));
   } else if (msg.op === 'stand') {
     posture?.stand();
   } else if (msg.op === 'walk') {
     walkTo(str(msg.place, 'center'));
+  } else if (msg.op === 'scene' && ours) {
+    if (url !== sceneryUrl) void openScene(url, THREE.MathUtils.clamp(num(msg.light, 1), 0, 50), THREE.MathUtils.clamp(num(msg.studio, 0.5), 0, 1));
+  } else if (msg.op === 'scene-remove') {
+    sceneLoads++;
+    closeScene();
   } else if (msg.op === 'remove') {
-    stage.removeObject(str(msg.name, 'all'));
+    // Someone getting up to leave keeps their seat until they are on their feet.
+    if (company.gettingUp) removals.push(str(msg.name, 'all'));
+    else stage.removeObject(str(msg.name, 'all'));
   } else if (msg.op === 'effect') {
     const effect = EFFECTS.find((e) => e === msg.effect);
     if (effect) stage.playEffect(effect as Effect, str(msg.at, 'character'), num(msg.seconds, 2));
@@ -330,12 +629,17 @@ function setLoading(on: boolean): void {
   if (!on) loadingCover.classList.add('again');
 }
 
+/** Counts loads, so one that finishes after a later one was asked for does not take its place. */
+let loads = 0;
+
 async function loadAvatar(source: string | File): Promise<void> {
+  const mine = ++loads;
   const name = typeof source === 'string' ? source.split('/').pop()! : source.name;
   setStatus(`Loading ${name}…`);
   setLoading(true);
   try {
     const next = await Avatar.load(source, renderer);
+    if (mine !== loads) return;
     if (avatar) scene.remove(avatar.root);
     avatar = next;
     scene.add(avatar.root);
@@ -347,9 +651,17 @@ async function loadAvatar(source: string | File): Promise<void> {
     closeRadius = framing.radius;
     walker = new Locomotion(avatar.root);
     walker.obstacles = () => stage.obstacles();
+    if (scenery) {
+      const here = scenery;
+      walker.route = (fx, fz, tx, tz) => here.route(fx, fz, tx, tz);
+      const start = here.places.get('start') ?? { x: 0, z: 0, turn: 0 };
+      const stand = here.nearest(start.x, start.z);
+      if (stand) walker.place(stand[0], stand[1], start.turn);
+    }
     posture = new Posture(avatar, walker);
     // A character may bring its own clips; the rest share the ones that come with the app.
     const character = available.find((c) => name.endsWith(c.file));
+    offerLooks(character?.id ?? name);
     const clips = character?.clips ?? '/animations';
     const sitting = posture.load(renderer, clips).catch((err) => console.warn('[sit]', err));
     setHome();
@@ -372,12 +684,50 @@ async function loadAvatar(source: string | File): Promise<void> {
     console.error(err);
     setStatus(`Could not load ${name}: ${err instanceof Error ? err.message : String(err)}`, true);
   } finally {
-    setLoading(false);
+    if (mine === loads) setLoading(false);
     // While no agent is connected, the way to connect one is a click away: whatever else the
     // status line goes on to say. The first time the app is ever run, it is shown unasked.
     howBtn.hidden = agentHere;
     if (!agentHere) openConnectOnce();
   }
+}
+
+// Looks: the colours a model can be switched between, when its file offers any (see looks.ts).
+// There is nothing on screen for them: the person asks the agent, which has set_look. The choice
+// is remembered for each character.
+const LOOK_KEY = 'familiar.look.';
+let looksFor = '';
+
+/** Tells the agent's side what can be chosen and what is on. */
+function reportLooks(): void {
+  sendLink({ type: 'character-looks', looks: avatar?.looks.names ?? [], current: avatar?.looks.current ?? {} });
+}
+
+/** Puts back the looks last chosen for this character. */
+function offerLooks(id: string): void {
+  looksFor = id;
+  const looks = avatar?.looks;
+  if (looks?.groups.length) {
+    let saved: Record<string, unknown> = {};
+    try {
+      saved = JSON.parse(localStorage.getItem(LOOK_KEY + id) ?? '{}') as Record<string, unknown>;
+    } catch {
+      // A damaged note of the last choice: start from how the model comes.
+    }
+    for (const group of looks.groups) {
+      const was = saved[group.name];
+      if (typeof was === 'string') looks.choose(`${group.name}: ${was}`);
+    }
+  }
+  reportLooks();
+}
+
+/** Puts a look on by name, as the agent asks for it. Returns false when the character has no such look. */
+function chooseLook(name: string): boolean {
+  if (!avatar?.looks.choose(name)) return false;
+  localStorage.setItem(LOOK_KEY + looksFor, JSON.stringify(avatar.looks.current));
+  reportLooks();
+  return true;
 }
 
 // The characters that come with the app. The choice is remembered on this computer.
@@ -766,6 +1116,7 @@ function connectLink(): void {
     sendLink({ type: 'camera', on: eyes.on });
     sendLink({ type: 'view', fullscreen: document.body.classList.contains('fullscreen'), shot: viewNow.shot ?? '' });
     if (characterSelect.value) sendLink({ type: 'character', character: characterSelect.value });
+    reportLooks();
     presentSent = undefined;
   };
   ws.onmessage = (ev) => {
@@ -867,6 +1218,17 @@ const autostart = new URLSearchParams(location.search).get('autostart') === '1';
 // ---------------------------------------------------------------------------
 // Render loop: mouth from the voice, the rest of the face from face.ts.
 
+const company = new Company(
+  scene,
+  renderer,
+  () => stage.obstacles(),
+  // A desk may be an object brought in, or part of the scene.
+  (point) => {
+    const a = stage.surfaceUnder(point);
+    const b = scenery?.surfaceUnder(point);
+    return a === undefined ? b : b === undefined ? a : Math.max(a, b);
+  },
+);
 const clock = new THREE.Clock();
 const thought = new ThoughtBubble();
 /** How long an unannounced wait runs before the character starts to look as if it is thinking. */
@@ -876,6 +1238,7 @@ const headAt = new THREE.Vector3();
 scene.add(thought.sprite);
 const quality = new Quality(renderer.getPixelRatio());
 renderer.setAnimationLoop(() => {
+  applyLighting();
   const dt = clock.getDelta();
   now = clock.elapsedTime;
   // A graphics chip that cannot keep up gets fewer pixels to draw, then a coarser shadow.
@@ -931,6 +1294,8 @@ renderer.setAnimationLoop(() => {
     thought.update(clock.elapsedTime, dt, pondering, true, avatar.headPosition(headAt), avatar.height);
     updateCamera(dt);
   }
+  company.update(clock.elapsedTime, dt);
+  if (removals.length && !company.gettingUp) for (const name of removals.splice(0)) stage.removeObject(name);
   stage.update(clock.elapsedTime, dt, renderer.domElement.height);
   renderer.render(scene, camera);
 });
@@ -971,7 +1336,7 @@ renderer.setAnimationLoop(() => {
 // Debug handle for poking at the scene from the browser console.
 // talking: who can be heard right now, the person (words are arriving from the microphone) or the character.
 const talking = () => ({ person: lastSpeechAt > 0 && performance.now() - lastSpeechAt < 1200, character: speaker.playing });
-Object.assign(window, { familiar: { scene, camera, speaker, face, stage, eyes, thought, noteView, talking, avatar: () => avatar, ghost: () => ghost, walkTo, sitOn, stand: () => posture?.stand() } });
+Object.assign(window, { familiar: { company, scene, camera, speaker, face, stage, eyes, thought, noteView, talking, avatar: () => avatar, scenery: () => scenery, walker: () => walker, ghost: () => ghost, walkTo, sitOn, stand: () => posture?.stand() } });
 
 resize();
 setState('idle');

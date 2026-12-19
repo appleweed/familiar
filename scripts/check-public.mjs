@@ -27,10 +27,16 @@ if (existsSync('private')) {
   walk('private');
   // Every object any branch or tag can reach, as content ids: a renamed copy is still caught.
   const reachable = new Set(git('rev-list', '--objects', '--all').split('\n').map((line) => line.slice(0, 40)));
-  for (const file of files) {
-    const id = git('hash-object', '--', file).trim();
-    if (reachable.has(id)) problems.push(`private file is in the public history: ${file}`);
-  }
+  // One git process for all of them: one process per file takes minutes once the private folder holds thousands.
+  const ids = execFileSync('git', ['hash-object', '--stdin-paths'], {
+    input: files.map((file) => file.replace(/\\/g, '/')).join('\n'),
+    encoding: 'utf8',
+    maxBuffer: 256 * 1024 * 1024,
+  }).split('\n').filter(Boolean);
+  if (ids.length !== files.length) problems.push(`could not hash every private file (${ids.length} of ${files.length})`);
+  ids.forEach((id, i) => {
+    if (reachable.has(id.trim())) problems.push(`private file is in the public history: ${files[i]}`);
+  });
   console.log(`[check:public] ${files.length} private files compared against the history.`);
 } else {
   console.log('[check:public] no private folder here; tracked paths checked only.');

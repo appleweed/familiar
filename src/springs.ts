@@ -1,4 +1,4 @@
-// Loose parts that should swing on their own: a ponytail, a strand of hair.
+// Loose parts that should swing on their own: a ponytail, a strand of hair, a tail.
 // Any chain of bones whose names say so is taken out of the animation and moved
 // by a small simulation instead: each bone's tip has weight, is pulled back
 // toward where it was modelled, and cannot pass through the head.
@@ -13,12 +13,21 @@ interface Feel {
   drag: number;
   /** Thickness of the hair around the bone, in metres, for keeping it off the head. */
   radius: number;
+  /**
+   * How much of its base's own travel the part is carried along with, 0..1. Hair is left behind by
+   * every bob of the head, which is what makes it swing. A long chain treated that way is whipped by
+   * each footstep, the more the further down it goes, until the tip flaps; carried, it only sways as
+   * the body turns under it.
+   */
+  carry?: number;
 }
 
 /** Bone names that swing, and how. The first match wins. */
 const SWINGING: Array<[RegExp, Feel]> = [
   [/ponytail\d/i, { stiffness: 0.5, gravity: 1.1, drag: 0.35, radius: 0.035 }],
   [/strand\d/i, { stiffness: 2.2, gravity: 0.35, drag: 0.45, radius: 0 }],
+  // A tail holds its curve and sways behind the body.
+  [/tail\d/i, { stiffness: 3.0, gravity: 0.25, drag: 0.5, radius: 0, carry: 0.6 }],
 ];
 
 interface Joint {
@@ -29,6 +38,8 @@ interface Joint {
   length: number;
   tail: THREE.Vector3;
   prev: THREE.Vector3;
+  /** Where the bone's base was at the last step. */
+  base: THREE.Vector3;
   feel: Feel;
   /**
    * How far off the head this part is kept, in metres: the hair's thickness, or less where it was
@@ -73,6 +84,7 @@ export class Springs {
         length: tail.distanceTo(bone.getWorldPosition(new THREE.Vector3())),
         tail,
         prev: tail.clone(),
+        base: bone.getWorldPosition(new THREE.Vector3()),
         feel,
         clear: feel.radius,
       });
@@ -126,6 +138,13 @@ export class Springs {
       bone.parent!.getWorldQuaternion(this.parentTurn);
       this.restTurn.copy(this.parentTurn).multiply(j.rest);
       this.restDir.copy(j.axis).applyQuaternion(this.restTurn);
+      if (feel.carry) {
+        // Moved with the base, in both its places, so the travel is not taken for speed.
+        this.move.copy(this.at).sub(j.base).multiplyScalar(feel.carry);
+        j.tail.add(this.move);
+        j.prev.add(this.move);
+      }
+      j.base.copy(this.at);
 
       this.next
         .copy(j.tail)

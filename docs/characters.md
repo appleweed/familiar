@@ -96,7 +96,8 @@ the change shows at once, and it is saved here.
 }
 ```
 
-What is kept with the character: the size of its gestures, how much its head
+What is kept with the character: the size of its gestures, how strongly its face
+takes an expression, how much its head
 sways, its walking speed, how far its forearms lift when seated, the cross-fades
 between its sitting clips, and a correction on any bone, standing, walking or
 seated. A setting that is not in the file has its default. Settings that are not
@@ -128,7 +129,35 @@ One `.glb` file, with:
 - **Plain materials.** Bake film shaders to textures, and keep eyes matte: glossy
   or transparent eye shells wash out under the app's lights.
 - **Hair bones**, optionally, named `Ponytail1`, `Ponytail2`, ... or `Strand1`,
-  ...: these swing on springs.
+  ...: these swing on springs. So does a tail, on a chain named `Tail1`, `Tail2`,
+  ... (end the chain with one more bone, of any name, so the last has a length).
+
+### Cartoon shading
+
+A model painted in flat colours, made for an unlit or cel-shaded look, shows every
+bump of its surface under Familiar's lights. Mark its materials and they are drawn
+in two flat bands, light and shadow, instead: give the material a custom property
+`shading` with the value `toon` in Blender, and export with the glTF exporter's
+**Custom Properties** option on (in the file that is `"extras": { "shading": "toon" }`
+on the material).
+
+### More than one look
+
+A model can carry several colour schemes and be switched between them while it is
+on screen. They are glTF material variants (`KHR_materials_variants`), which
+Blender's glTF exporter can write. Familiar reads the variant names:
+
+- A variant named `Group: Choice`, such as `Outfit: Blue`, belongs to that group.
+  Choosing from one group leaves the others alone, so `Outfit: Blue` can be worn
+  with `Hair: Black`.
+  For that to work, a variant should change only the parts of its own group.
+- A variant with no colon is in one group of its own, called Look.
+- The first variant of each group should be the materials the model is built
+  with: it is what is on before anything is chosen.
+
+There is no list on screen for looks. The person asks the agent ("put the blue
+outfit on"), which changes them with `set_look`; the choice is remembered for each
+character.
 
 ### A face that is not ARKit
 

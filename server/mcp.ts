@@ -17,6 +17,7 @@ import { addAgentTools } from './agent-tools.js';
 import { findCharacter, listCharacters } from './characters.js';
 import { AssetError, generateSound, registerAsset } from './assets.js';
 import { AvatarUnavailable, type Hub } from './hub.js';
+import { describeShot, FRAMINGS, savedShot, savedShots, saveShot, type Shot } from './shots.js';
 import { findGame, gameUrl, listGames, type Kind } from './games.js';
 import { describeTuning, setTuning, tuningOverrides } from './tuning.js';
 import { isCharacterKey } from '../src/tuning.js';
@@ -114,6 +115,9 @@ const windowReport = (hub: Hub): string => {
   return [
     `The window ${v.fullscreen ? 'fills the screen (full screen)' : 'is an ordinary window (not full screen)'}.`,
     ...(v.shot ? [`Camera shot: ${v.shot}.`] : []),
+    ...(hub.inScene
+      ? [hub.sceneNow ? `A scene is open, ${hub.sceneNow.width.toFixed(0)} by ${hub.sceneNow.depth.toFixed(0)} metres. Places to walk to by name: ${hub.sceneNow.places.join(', ') || 'none named'}.` : 'A scene is open and still loading.']
+      : []),
     `The person's camera is ${hub.cameraOn ? 'on' : 'off'}, and their microphone is ${hub.microphoneMuted ? 'muted' : 'open'}.`,
     hub.patienceReport(),
   ].join('\n');
@@ -492,15 +496,21 @@ async function buildServer(hub: Hub): Promise<McpServer> {
           .enum(['left', 'right', 'front', 'back', 'back-left', 'back-right'])
           .optional()
           .describe("Where, from the viewer's point of view (default right). On the floor, left and right are just beside where the character starts, and the back places are along the back of the room."),
-        x: z.number().min(-6).max(6).optional().describe('Floor only: exact position in metres to the viewer\'s right of the room centre, instead of a named place.'),
-        z: z.number().min(-8).max(3).optional().describe('Floor only: exact position in metres toward the viewer (negative is further back).'),
+        x: z.number().min(-500).max(500).optional().describe('Floor only: exact position in metres to the viewer\'s right of the room centre, instead of a named place. The open room is about 6 metres either way; inside a scene opened with show_scene these are the scene\'s own coordinates.'),
+        z: z.number().min(-500).max(500).optional().describe('Floor only: exact position in metres toward the viewer (negative is further back). The open room runs from about -8 to 3.'),
         turn_degrees: z.number().min(-360).max(360).optional().describe('Floor only: turn about the vertical axis. 0 keeps the model as exported; a model whose front faces -Y in Blender faces the viewer.'),
         scale: z.number().min(0.01).max(100).optional().describe('Floor only: multiplier on the real size (default 1).'),
+        on: z
+          .string()
+          .min(1)
+          .max(40)
+          .optional()
+          .describe('Floor only: the name of an object already in the room to rest this one on top of, such as a computer on a desk. It sits at the middle of that object unless x and z say otherwise, at the height of its highest point.'),
         size: z.enum(['small', 'medium', 'large']).optional().describe('Display only: how big it looks on screen (default medium).'),
         spin: z.boolean().optional().describe('Turn slowly so every side is seen (default false: it sways a little).'),
       },
     },
-    async ({ name, file, placement, place, x, z: depth, turn_degrees, scale, size, spin }) => {
+    async ({ name, file, placement, place, x, z: depth, turn_degrees, scale, size, spin, on }) => {
       try {
         const url = registerAsset(file, 'model');
         const where = place ?? 'right';
@@ -509,13 +519,75 @@ async function buildServer(hub: Hub): Promise<McpServer> {
           hub.showObject({ name, url, place: display, size: SIZES[size ?? 'medium'], spin: spin ?? false });
           return text(`Displaying "${name}" at ${where}. If it fails to load, the next speak or listen result will say so.`);
         }
-        const spot = FLOOR_SPOTS[where];
-        const floor = { x: x ?? spot[0], z: depth ?? spot[1], turn: ((turn_degrees ?? 0) * Math.PI) / 180, scale: scale ?? 1 };
+        const under = on ? hub.objectFloor(on) : undefined;
+        if (on && (!under || on === name)) return text(`No object called "${on}" standing in the room to put it on. In the scene: ${hub.objectNames().join(', ') || 'nothing'}.`, true);
+        const spot = under ? [under.x, under.z] : FLOOR_SPOTS[where];
+        const floor = { x: x ?? spot[0], z: depth ?? spot[1], turn: ((turn_degrees ?? 0) * Math.PI) / 180, scale: scale ?? 1, on };
         hub.showObject({ name, url, place: display, size: SIZES.medium, spin: spin ?? false, floor });
         return text(
-          `"${name}" is on the floor at x ${floor.x}, z ${floor.z}. The close-up may not show it: use set_camera wide to keep the room in view. ` +
+          `"${name}" is ${on ? `on "${on}"` : 'on the floor'} at x ${floor.x}, z ${floor.z}. The close-up may not show it: use set_camera wide to keep the room in view. ` +
             'If it fails to load, the next speak or listen result will say so.',
         );
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'show_scene',
+    {
+      title: 'Open a whole scene to walk around in',
+      description:
+        'Puts the characters in a place: one .glb file holding a whole layout (rooms, corridors, a street, furniture, ' +
+        'lamps), made in a 3D tool such as Blender, in metres, with its floor at height zero. It is shown as it is, ' +
+        'where it is, and replaces any scene already open. Walking is worked out from the file itself: the floor is ' +
+        'where characters can go, and they find their way round walls and furniture and through doorways, so ' +
+        'walk_to and add_character work across it. What the file can say by naming empties: "start" (where the main ' +
+        'character stands when it opens), "entrance" (where other characters come in and leave), and "place: <name>" ' +
+        '(somewhere to walk to by that name, facing the way the empty faces). Lamps in the file light it. Leave ' +
+        'ceilings out; walls between the camera and the character are hidden as it moves. The camera follows the ' +
+        'character through the scene: set_camera wide gives a view from above, and composed shots work as usual. ' +
+        'Objects from show_object can still be added, placed with x and z in the scene\'s coordinates. This tool only ' +
+        'displays the file; it does not make it. Close it with remove_scene.',
+      inputSchema: {
+        file: z.string().min(1).describe('Full path to a .glb file on this machine.'),
+        light: z.number().min(0).max(50).optional().describe("Multiplier on the brightness of the file's own lamps (default 1). Raise it if the scene comes out dark."),
+        studio: z
+          .number()
+          .min(0)
+          .max(1)
+          .optional()
+          .describe("How much of the app's own portrait lighting to keep, 0 to 1 (default 0.5). 0 leaves only the scene's lamps, for a dark, moody place; 1 lights it evenly."),
+      },
+    },
+    async ({ file, light, studio }) => {
+      try {
+        const info = await hub.showScene(registerAsset(file, 'model'), light ?? 1, studio ?? 0.5);
+        if (!info) return text('The scene is still loading, or failed to: the next speak or listen result will say if it failed. Call status in a moment to see what is in it.');
+        const size = `${info.width.toFixed(0)} by ${info.depth.toFixed(0)} metres`;
+        if (!info.walkable) return text(`The scene is open (${size}), but no floor was found in it to walk on: it needs flat ground at height zero.`);
+        return text(
+          `The scene is open: ${size}. ` +
+            (info.places.length ? `Places to walk to by name: ${info.places.join(', ')}. ` : 'It names no places. ') +
+            'walk_to also takes "x, z" in metres, and goes to the nearest floor to that point.',
+        );
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'remove_scene',
+    {
+      title: 'Close the scene',
+      description: 'Closes the scene opened with show_scene and puts the character back in the open room. Objects from show_object stay until removed.',
+      inputSchema: {},
+    },
+    async () => {
+      try {
+        return text(hub.removeScene() ? 'The scene is closed.' : 'No scene was open.');
       } catch (err) {
         return failure(err);
       }
@@ -580,6 +652,38 @@ async function buildServer(hub: Hub): Promise<McpServer> {
   );
 
   server.registerTool(
+    'set_look',
+    {
+      title: "Change the character's look",
+      description:
+        'Changes the colours of the character on screen, for a character that comes with more than one look: an outfit, a face, hair. ' +
+        'Call it with no looks to hear which the current character offers and which are on; most characters offer none. ' +
+        'A look is named "Group: Choice" (for example "Outfit: Blue"), and one from each group can be on at once, so several can be given together. ' +
+        'The choice is remembered for that character. Use it when the person asks for different colours or clothes.',
+      inputSchema: {
+        looks: z.array(z.string().min(1).max(80)).max(8).optional().describe('The looks to put on, by name. Leave out to list what there is.'),
+      },
+    },
+    async ({ looks }) => {
+      try {
+        const { all, current } = hub.lookChoices();
+        if (!all.length) return text('This character has only the one look.');
+        if (!looks?.length) return text(`Looks for this character: ${all.join('; ')}. On now: ${current.join('; ')}.`);
+        const known = (name: string) => {
+          const wanted = name.trim().toLowerCase();
+          return all.filter((l) => l.toLowerCase() === wanted || l.toLowerCase().endsWith(`: ${wanted}`)).length === 1;
+        };
+        const unknown = looks.filter((l) => !known(l));
+        if (unknown.length) return text(`No look called ${unknown.map((l) => `"${l}"`).join(', ')}. There are: ${all.join('; ')}.`, true);
+        hub.setLooks(looks.map((l) => l.trim()));
+        return text(`Changed: ${looks.join(', ')}.`);
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
     'set_character',
     {
       title: 'Change the character',
@@ -596,6 +700,62 @@ async function buildServer(hub: Hub): Promise<McpServer> {
         if (!who) return text(`No character called "${character}". There are: ${listCharacters().map((c) => c.id).join(', ')}.`, true);
         hub.setCharacter(who.id);
         return text(`Switching to ${who.name}. It takes a moment to load.`);
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'add_character',
+    {
+      title: 'Bring another character into the room',
+      description:
+        'Brings a second character into the room beside the one that speaks, or gives one already there something else to do. ' +
+        'It walks in from the side, goes where you send it, and stays until remove_character. It does not speak or listen: ' +
+        'you still talk only through the main character. Use it to show a helper at work, for example a subagent you have started ' +
+        '(seat it at a desk with activity "typing" while it works, and send it away when it reports back), or a guest. ' +
+        'Characters: ' +
+        listCharacters().map((c) => `"${c.id}" (${c.name})`).join(', ') +
+        '. Place a seat and a desk with show_object on the floor first; the character sits facing the way the seat faces. ' +
+        'It returns at once: loading and walking in take several seconds.',
+      inputSchema: {
+        character: z.string().min(1).max(40).describe('Which character, by its id. Not the one that is speaking.'),
+        at: z.string().min(1).max(40).optional().describe('Where to stand: center, left, right, back, or the name of an object to stand beside. Default right.'),
+        sit_on: z.string().min(1).max(40).optional().describe('The name of an object on the floor to sit on, instead of standing.'),
+        activity: z.enum(['idle', 'typing']).optional().describe('typing: hands over a keyboard, fingers tapping, once it has arrived. idle (the default) stops it.'),
+        looks: z.array(z.string().min(1).max(80)).max(8).optional().describe('Looks to put on it, as for set_look, for a character that has them.'),
+      },
+    },
+    async ({ character, at, sit_on, activity, looks }) => {
+      try {
+        const who = findCharacter(character.trim().toLowerCase());
+        if (!who) return text(`No character called "${character}". There are: ${listCharacters().map((c) => c.id).join(', ')}.`, true);
+        if (who.id === hub.onScreen) return text(`${who.name} is the character you are speaking as. Choose another.`, true);
+        if (sit_on && !hub.objectNames().includes(sit_on)) return text(`No object called "${sit_on}". In the scene: ${hub.objectNames().join(', ') || 'nothing'}.`, true);
+        const here = hub.companyNames().includes(who.id);
+        hub.direct(who.id, { at, sit: sit_on, activity, looks });
+        return text(here ? `${who.name}: changed.` : `${who.name} is coming in. It takes a moment to load.`);
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'remove_character',
+    {
+      title: 'Send another character out of the room',
+      description:
+        'A character brought in with add_character gets up and walks out. Leave the name out to send them all. One that is seated ' +
+        'stands first and waits a moment by its seat: to clear its desk and chair away, call remove_object straight after this, and ' +
+        'they go while it stands, before it walks off.',
+      inputSchema: { character: z.string().min(1).max(40).optional().describe('Which one, by its id.') },
+    },
+    async ({ character }) => {
+      try {
+        const gone = hub.dismiss(character?.trim().toLowerCase() ?? 'all');
+        return text(gone.length ? `Leaving: ${gone.join(', ')}.` : `No such character in the room. There: ${hub.companyNames().join(', ') || 'no one'}.`);
       } catch (err) {
         return failure(err);
       }
@@ -803,8 +963,8 @@ async function buildServer(hub: Hub): Promise<McpServer> {
         'once, with no reload, and saves it so it stays. How a character moves (gesture size, head sway, walking ' +
         'speed, the sitting cross-fades and every bone correction) is saved with the character on screen, in its ' +
         'own folder, and does not affect the others; the camera and stage settings are saved for the whole app. ' +
-        'Call it with no arguments to list every setting with its current value. Two kinds of key. Named settings, such as walk_speed_scale, gesture_size, ' +
-        'head_sway, the cross-fade times between sitting clips, camera rates and the object pop-in. And pose ' +
+        'Call it with no arguments to list every setting with its current value. Two kinds of key. Named settings, such as walk_speed_scale, gesture_size, expression_strength, lip_sync_softness, mouth_size, ' +
+        'head_sway, the cross-fade times between sitting clips, camera rates, the object pop-in, and the lighting (key_light, fill_light, rim_light, room_light, exposure). And pose ' +
         'corrections on any bone, as bone.<Name>.<when>.<axis> in degrees, for example bone.LeftForeArm.seated.x: ' +
         'Name is a Mixamo bone (Hips, Spine, Spine1, Spine2, Neck, Head, LeftShoulder, LeftArm, LeftForeArm, ' +
         'LeftHand, LeftUpLeg, LeftLeg, LeftFoot, the Right ones, and fingers such as LeftHandIndex1); when is ' +
@@ -836,17 +996,64 @@ async function buildServer(hub: Hub): Promise<McpServer> {
   server.registerTool(
     'set_camera',
     {
-      title: 'Choose the camera shot',
+      title: 'Choose or compose the camera shot',
       description:
-        'close (the default) frames the character from the waist up for talking. wide frames the whole scene: the ' +
-        'character at full height and every object standing in the room. Use wide while building or presenting a ' +
-        'scene and go back to close for conversation. Walking pulls the camera back on its own.',
-      inputSchema: { shot: z.enum(['close', 'wide']).describe('Which shot.') },
+        'Two shots move by themselves. close (the default) frames the speaking character from the waist up for talking, and pulls ' +
+        'back while it walks. wide frames the whole scene: every character at full height and every object in the room. ' +
+        'Any other shot you compose: say what it is on (the speaking character, another character, an object, or the room), ' +
+        'how tightly it is framed, and from what angle. A composed shot follows its subject and holds until you ask for another, ' +
+        'so go back to close when it has done its work. Give save_as to keep a composed shot under a name, and ask for it again ' +
+        'later with shot set to that name; saved shots are remembered between sessions. The camera glides from one shot to the ' +
+        'next; seconds sets how long this move takes. Examples: on a helper typing, framing waist, angle_degrees 30; on an object ' +
+        'with zoom 1.5 for a detail; on me, framing face, for a close look at the face. With nothing given it lists the saved shots.',
+      inputSchema: {
+        shot: z.string().min(1).max(40).optional().describe('close, wide, or the name of a shot saved earlier.'),
+        on: z
+          .string()
+          .min(1)
+          .max(40)
+          .optional()
+          .describe('What a composed shot looks at: "me" (the speaking character), "room", the id of a character brought in with add_character, or the name of an object.'),
+        framing: z.enum(FRAMINGS).optional().describe('For a character: face, close (head and shoulders to the waist; the default), waist (to the hips, with room for the hands), or full (head to foot).'),
+        angle_degrees: z.number().min(-180).max(180).optional().describe("Where the camera stands, round the subject from its front: 0 straight on, positive toward the subject's left (the viewer's right when it faces the viewer), 90 a profile, 180 from behind."),
+        tilt_degrees: z.number().min(-60).max(80).optional().describe('How far above level the camera is, looking down; negative looks up from below.'),
+        zoom: z.number().min(0.2).max(8).optional().describe('Above 1 moves in, below 1 pulls back (default 1).'),
+        raise: z.number().min(-2).max(2).optional().describe('Metres to move the middle of the picture up, or down when negative: for a detail such as the hands or the feet.'),
+        seconds: z.number().min(0).max(20).optional().describe('How long the move to this shot takes. 0 cuts straight to it. Left out, the camera moves at its usual pace.'),
+        save_as: z.string().min(1).max(40).optional().describe('Keep this composed shot under a name.'),
+      },
     },
-    async ({ shot }) => {
+    async ({ shot, on, framing, angle_degrees, tilt_degrees, zoom, raise, seconds, save_as }) => {
       try {
-        hub.stage({ op: 'camera', shot });
-        return text(`Camera: ${shot}.`);
+        const composing = on !== undefined || framing !== undefined || angle_degrees !== undefined || tilt_degrees !== undefined || zoom !== undefined || raise !== undefined;
+        const name = shot?.trim().toLowerCase();
+        if (!name && !composing) return text(`Shots: close, wide${savedShots().map((n) => `, ${n} (${describeShot(savedShot(n)!)})`).join('')}.`);
+        // A cut is a very quick move: the page reads 0 as "the usual pace".
+        const time = seconds === undefined ? undefined : Math.max(0.02, seconds);
+        if ((name === 'close' || name === 'wide') && !composing) {
+          hub.setCamera({ shot: name, seconds: time });
+          return text(`Camera: ${name}.`);
+        }
+        const base = name && name !== 'close' && name !== 'wide' ? savedShot(name) : undefined;
+        if (name && name !== 'close' && name !== 'wide' && !base) return text(`No shot called "${shot}". There are: close, wide${savedShots().map((n) => `, ${n}`).join('')}.`, true);
+        const made: Shot = {
+          on: (on ?? base?.on ?? (name === 'wide' ? 'room' : 'me')).trim(),
+          framing: framing ?? base?.framing,
+          angle: angle_degrees ?? base?.angle,
+          tilt: tilt_degrees ?? base?.tilt,
+          zoom: zoom ?? base?.zoom,
+          raise: raise ?? base?.raise,
+        };
+        const subject = made.on.toLowerCase();
+        if (subject === 'me' || subject === 'room' || hub.companyNames().includes(subject)) made.on = subject;
+        else if (subject === hub.onScreen) made.on = 'me';
+        else if (!hub.objectNames().includes(made.on))
+          return text(`Nothing called "${made.on}" to point the camera at. Characters in the room: me${hub.companyNames().map((n) => `, ${n}`).join('')}. Objects: ${hub.objectNames().join(', ') || 'none'}.`, true);
+        const keep = save_as?.trim().toLowerCase();
+        if (keep === 'close' || keep === 'wide') return text('close and wide are taken. Save it under another name.', true);
+        hub.setCamera({ compose: made, seconds: time });
+        if (keep) saveShot(keep, made);
+        return text(`Camera: ${describeShot(made)}.${keep ? ` Saved as "${keep}".` : ''} It holds until you ask for another shot.`);
       } catch (err) {
         return failure(err);
       }
@@ -867,13 +1074,18 @@ async function buildServer(hub: Hub): Promise<McpServer> {
           .string()
           .min(1)
           .max(40)
-          .describe('Where to go: center, left, right, back, or the name of an object you showed (it stops beside it).'),
+          .describe(
+            'Where to go: center, left, right, back, or the name of an object you showed (it stops beside it). In a scene ' +
+              'opened with show_scene: one of the places it names, or a point as "x, z" in metres (it goes to the nearest floor).',
+          ),
       },
     },
     async ({ to }) => {
       try {
         hub.stage({ op: 'walk', place: to });
-        return text(`Walking to ${to}.`);
+        const places = hub.sceneNow?.places ?? [];
+        const known = !hub.inScene || places.includes(to.trim().toLowerCase()) || /^-?[\d.]+\s*[, ]\s*-?[\d.]+$/.test(to.trim()) || ['center', 'left', 'right', 'back'].includes(to) || hub.objectNames().includes(to);
+        return text(known ? `Walking to ${to}.` : `Walking to ${to}, if the scene has such a place. It names: ${places.join(', ') || 'none'}.`);
       } catch (err) {
         return failure(err);
       }

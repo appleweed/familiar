@@ -23,7 +23,39 @@ export class Locomotion {
   walkTo(x: number, z: number, finalYaw = 0, via: ReadonlyArray<readonly [number, number]> = []): void {
     this.destination.set(x, this.root.position.y, z);
     this.finalYaw = finalYaw;
-    this.via = this.around(via.map(([vx, vz]) => new THREE.Vector3(vx, this.root.position.y, vz)));
+    const y = this.root.position.y;
+    if (this.route) {
+      // In a place with walls, the way is worked out for us: leg by leg through any points asked for.
+      const points: THREE.Vector3[] = [];
+      let from: readonly [number, number] = [this.root.position.x, this.root.position.z];
+      for (const to of [...via, [x, z] as const]) {
+        const leg = this.route(from[0], from[1], to[0], to[1]);
+        if (!leg?.length) continue;
+        for (const [px, pz] of leg) points.push(new THREE.Vector3(px, y, pz));
+        from = leg[leg.length - 1];
+      }
+      // It ends where the floor lets it: the nearest open spot to what was asked for.
+      const last = points.pop();
+      if (last) this.destination.copy(last);
+      else this.destination.copy(this.root.position);
+      this.via = points;
+      return;
+    }
+    this.via = this.around(via.map(([vx, vz]) => new THREE.Vector3(vx, y, vz)));
+  }
+
+  /** Plans the way across a scene with walls in it, when there is one; set by whoever knows the scene. */
+  route: ((fromX: number, fromZ: number, toX: number, toZ: number) => Array<[number, number]> | undefined) | undefined;
+
+  /** Puts the character somewhere at once, standing still. */
+  place(x: number, z: number, yaw = 0): void {
+    this.root.position.x = x;
+    this.root.position.z = z;
+    this.destination.set(x, this.root.position.y, z);
+    this.via = [];
+    this.yaw = this.finalYaw = yaw;
+    this.root.rotation.y = yaw;
+    this.weight = 0;
   }
 
   /** Reports what is standing on the floor; set by whoever knows the scene. */
@@ -39,6 +71,8 @@ export class Locomotion {
     const things = this.obstacles();
     const y = this.root.position.y;
     const points = [this.root.position.clone(), ...via, this.destination.clone()];
+    const way = this.wayIn(points[points.length - 2], this.destination, things, BODY);
+    if (way) points.splice(points.length - 1, 0, way);
     for (let pass = 0; pass < 6; pass++) {
       let changed = false;
       for (let i = 0; i + 1 < points.length && !changed; i++) {
@@ -75,6 +109,52 @@ export class Locomotion {
       if (!changed) break;
     }
     return points.slice(1, -1);
+  }
+
+  /**
+   * A place to stand that is close up against something (the spot in front of a chair drawn up to a
+   * desk) is left alone by the rule above, so a straight walk to it could go through the desk. This
+   * finds where to come at it from: the nearest clear ground on its open side, from which the last
+   * step in touches nothing.
+   */
+  private wayIn(from: THREE.Vector3, to: THREE.Vector3, things: Array<{ x: number; z: number; radius: number }>, body: number): THREE.Vector3 | undefined {
+    const near = things.filter((t) => Math.hypot(to.x - t.x, to.z - t.z) < t.radius + body);
+    if (!near.length || near.some((t) => Math.hypot(from.x - t.x, from.z - t.z) < t.radius + body)) return undefined;
+    // Only when the straight way in goes through the body of one of them, not past its edge.
+    const abx = to.x - from.x;
+    const abz = to.z - from.z;
+    const len2 = abx * abx + abz * abz || 1e-9;
+    const through = near.some((t) => {
+      const k = Math.max(0, Math.min(1, ((t.x - from.x) * abx + (t.z - from.z) * abz) / len2));
+      const along = Math.hypot(from.x + abx * k - t.x, from.z + abz * k - t.z);
+      return k < 0.98 && along < t.radius * 0.8;
+    });
+    if (!through) return undefined;
+    // Away from everything it is up against. Between two things, that is out through the gap.
+    let dx = 0;
+    let dz = 0;
+    for (const t of near) {
+      const d = Math.hypot(to.x - t.x, to.z - t.z) || 1e-9;
+      dx += (to.x - t.x) / d;
+      dz += (to.z - t.z) / d;
+    }
+    if (Math.hypot(dx, dz) < 0.35 && near.length > 1) {
+      const gx = -(near[1].z - near[0].z);
+      const gz = near[1].x - near[0].x;
+      // The side the walk is coming from; level with it, the side nearer the viewer.
+      const toward = gx * (from.x - to.x) + gz * (from.z - to.z);
+      const sign = (Math.abs(toward) > 0.05 ? toward : gz) >= 0 ? 1 : -1;
+      dx = gx * sign;
+      dz = gz * sign;
+    }
+    const n = Math.hypot(dx, dz);
+    if (n < 1e-6) return undefined;
+    for (let d = 0.2; d <= 3; d += 0.1) {
+      const x = to.x + (dx / n) * d;
+      const z = to.z + (dz / n) * d;
+      if (things.every((t) => Math.hypot(x - t.x, z - t.z) >= (t.radius + body) * 1.05)) return new THREE.Vector3(x, to.y, z);
+    }
+    return undefined;
   }
 
   /** Points to pass through on the way, in order: a way round something standing in the path. */

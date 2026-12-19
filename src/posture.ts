@@ -87,7 +87,11 @@ export class Posture {
       via.push([x + fx * Posture.CLEAR + side * fz * Posture.CLEAR * 0.6, z + fz * Posture.CLEAR - side * fx * Posture.CLEAR * 0.6]);
     }
     if (Math.abs(across) > 0.2 || ahead < 0.45) via.push([standX + fx * 0.3, standZ + fz * 0.3]);
-    this.walker.walkTo(standX, standZ, turn, via);
+    // A point on the way that lies inside something else (a desk the seat is drawn up to) is no
+    // help: the walk finds its own way in from the open side.
+    const blocked = ([px, pz]: [number, number]) =>
+      this.walker.obstacles().some((t) => Math.hypot(t.x - x, t.z - z) > 0.05 && Math.hypot(px - t.x, pz - t.z) < t.radius + 0.2);
+    this.walker.walkTo(standX, standZ, turn, via.filter((p) => !blocked(p)));
     this.state = 'approaching';
   }
 

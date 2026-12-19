@@ -3,6 +3,8 @@
 // 1. textToVisemes(): letters with timings -> viseme events
 // 2. sampleVisemes(): viseme events at time t -> ARKit blendshape weights
 
+import { T } from './tuning';
+
 /** The 15 Oculus viseme codes, used here as the intermediate mouth-shape set. */
 export type Viseme =
   | 'PP' | 'FF' | 'TH' | 'DD' | 'kk' | 'CH' | 'SS' | 'nn' | 'RR'
@@ -142,10 +144,11 @@ export function sampleVisemes(
 ): Map<string, number> {
   const out = new Map<string, number>();
   let total = 0;
+  const soft = Math.max(0.3, T.lip_sync_softness), attack = ATTACK * soft, release = RELEASE * soft;
 
   for (const ev of events) {
-    if (t < ev.start - ATTACK || t > ev.end + RELEASE) continue;
-    const w = smooth((t - (ev.start - ATTACK)) / ATTACK) * (1 - smooth((t - ev.end) / RELEASE));
+    if (t < ev.start - attack || t > ev.end + release) continue;
+    const w = smooth((t - (ev.start - attack)) / attack) * (1 - smooth((t - ev.end) / release));
     if (w <= 0) continue;
     total += w;
     const recipe = recipes[ev.viseme];
@@ -155,7 +158,7 @@ export function sampleVisemes(
   // Overlapping shapes are averaged, not stacked, so the mouth never over-opens.
   const norm = total > 1 ? 1 / total : 1;
   for (const [name, value] of out) {
-    out.set(name, value * norm * (gainShapes.includes(name) ? jawGain : 1));
+    out.set(name, value * norm * T.mouth_size * (gainShapes.includes(name) ? jawGain : 1));
   }
   return out;
 }
@@ -163,6 +166,6 @@ export function sampleVisemes(
 /** Drops events that ended well before `t`, so long sessions stay cheap to sample. */
 export function pruneVisemes(events: VisemeEvent[], t: number): void {
   let n = 0;
-  while (n < events.length && events[n].end + RELEASE < t - 1) n++;
+  while (n < events.length && events[n].end + RELEASE * 4 < t - 1) n++;
   if (n > 0) events.splice(0, n);
 }

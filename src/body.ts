@@ -58,6 +58,8 @@ const ARM_FORMS = {
   wide: [0.45, 0.15, 1.25, 0.1, 1.35, 0.2],
   reach: [0.9, 0.1, 0.6, 0.1, 0.3, 0],
   chest: [0.3, 0, 1.5, 1.1, 0, 0],
+  // Hands over a keyboard: forearms level and a little inward, palms down.
+  type: [0.42, 0.05, 1.2, 0.22, -1.2, 0.1],
   high: [0.5, 0.25, 2.1, -0.1, -0.5, 0],
   shrug: [0.2, 0.1, 1.45, 0.15, 1.5, 0.25],
   // Both fists tucked under the chin: delight.
@@ -199,6 +201,93 @@ export class Body {
     this.longThought = thinking && long;
   }
   private longThought = false;
+
+  /** Hands held over a keyboard, fingers tapping, for as long as it is on. Talking and named gestures still come first. */
+  setTyping(typing: boolean): void {
+    this.typing = typing;
+  }
+  private typing = false;
+  /** 0..1, eased: how much of the typing is showing. */
+  private typingNow = 0;
+  private readonly tipAt = new THREE.Vector3();
+
+  /** 0..1: how much of the typing pose is showing. */
+  get typingAmount(): number {
+    return this.typingNow;
+  }
+
+  /** Where a shoulder is in the world. */
+  shoulder(left: boolean, out: THREE.Vector3): THREE.Vector3 | undefined {
+    return this.joints.get(left ? 'armL' : 'armR')?.bone.getWorldPosition(out);
+  }
+
+  /** Where the bottom of the spine is in the world: a little above the hip joints. */
+  waist(out: THREE.Vector3): THREE.Vector3 | undefined {
+    return this.joints.get('spine')?.bone.getWorldPosition(out);
+  }
+
+  private knuckles: [THREE.Object3D | undefined, THREE.Object3D | undefined] | undefined;
+  /** The middle knuckle of a hand, or the wrist of a hand with no finger bones: the part of it that is steered. */
+  private knuckle(left: boolean): THREE.Object3D | undefined {
+    this.knuckles ??= [true, false].map(
+      (side) => this.fingers.find((f) => f.left === side && f.finger === 1 && /1$|_01_/.test(f.joint.bone.name))?.joint.bone ?? this.joints.get(side ? 'handL' : 'handR')?.bone,
+    ) as [THREE.Object3D | undefined, THREE.Object3D | undefined];
+    return this.knuckles[left ? 0 : 1];
+  }
+
+  private readonly reachFrom = new THREE.Vector3();
+  private readonly reachAt = new THREE.Vector3();
+  private readonly reachTo = new THREE.Vector3();
+  private readonly reachTurn = new THREE.Quaternion();
+  private readonly reachWas = [new THREE.Quaternion(), new THREE.Quaternion()];
+
+  /**
+   * Brings a hand's knuckles to a point in the world by turning the upper arm and the forearm,
+   * a little at a time, each toward where it would put the hand there. Called once the pose for
+   * the frame is otherwise done; `weight` is how much of the correction to keep.
+   */
+  reach(left: boolean, target: THREE.Vector3, weight: number): void {
+    const arm = this.joints.get(left ? 'armL' : 'armR')?.bone;
+    const fore = this.joints.get(left ? 'foreL' : 'foreR')?.bone;
+    const end = this.knuckle(left);
+    if (!arm || !fore || !end || weight <= 0) return;
+    this.reachWas[0].copy(arm.quaternion);
+    this.reachWas[1].copy(fore.quaternion);
+    for (let i = 0; i < 6; i++) {
+      for (const bone of [fore, arm]) {
+        bone.getWorldPosition(this.reachFrom);
+        end.getWorldPosition(this.reachAt).sub(this.reachFrom).normalize();
+        this.reachTo.copy(target).sub(this.reachFrom).normalize();
+        this.rotateWorld(bone, this.reachTurn.setFromUnitVectors(this.reachAt, this.reachTo));
+      }
+    }
+    if (weight < 1) {
+      arm.quaternion.copy(this.reachWas[0].slerp(arm.quaternion, weight));
+      fore.quaternion.copy(this.reachWas[1].slerp(fore.quaternion, weight));
+    }
+  }
+
+  /** How far below its knuckles a hand's lowest fingertip hangs, as posed now. */
+  fingerDrop(left: boolean): number {
+    const end = this.knuckle(left);
+    const tip = this.fingertips(left, this.reachAt);
+    return end && tip ? end.getWorldPosition(this.reachFrom).y - tip.y : 0;
+  }
+
+  /** The lowest point of a hand's fingers as posed last frame, in the world; undefined for a hand with no finger bones. */
+  fingertips(left: boolean, out: THREE.Vector3): THREE.Vector3 | undefined {
+    let found = false;
+    for (const f of this.fingers) {
+      if (f.left !== left) continue;
+      // The last joint's own length is past its bone: reach to the end of it.
+      const end = f.joint.bone.children[0] ?? f.joint.bone;
+      end.getWorldPosition(this.tipAt);
+      if (!found || this.tipAt.y < out.y) out.copy(this.tipAt);
+      found = true;
+    }
+    return found ? out : undefined;
+  }
+
 
   /** How far the gesture tips the head sideways and lifts the chin, for whoever poses the head. */
   get headTilt(): number {
@@ -420,7 +509,13 @@ export class Body {
       this.shapeL = this.shapeR = 'relaxed';
       this.accentTarget.shoulders = this.accentTarget.lean = this.accentTarget.tilt = this.accentTarget.chin = 0;
       this.waving = 0;
+      if (this.typing) {
+        this.formNameL = this.formNameR = 'type';
+        this.targetL = this.targetR = 1;
+        this.shapeL = this.shapeR = 'relaxed';
+      }
     }
+    this.typingNow += ((this.typing && !talking && !held ? 1 : 0) - this.typingNow) * ease(dt, 5);
     if (talking) {
       this.targetL = Math.max(this.targetL, 0.14);
       this.targetR = Math.max(this.targetR, 0.14);
@@ -458,11 +553,13 @@ export class Body {
     const breath = Math.sin(time * 1.5);
     const shift = Math.sin(time * 0.31);
     // A steady lean in while talking. No per-word dip: that read as lunging.
-    const lean = (talking ? 0.045 * energy : 0) + this.accent.lean;
+    // At a keyboard the back is never still: leaning in to read, sitting back, a slow shift of weight.
+    const work = this.typingNow;
+    const lean = (talking ? 0.045 * energy : 0) + this.accent.lean + work * (0.05 + 0.045 * Math.sin(time * 0.19) + 0.02 * Math.sin(time * 0.53 + 1));
     const lift = this.accent.shoulders;
 
     // Torso: breathing, a slow weight shift, a slight lean in while talking, and whatever the gesture asks.
-    const turnY = 0.05 * Math.sin(time * 0.23) + 0.13 * energy * Math.sin(time * 1.1);
+    const turnY = 0.05 * Math.sin(time * 0.23) + 0.13 * energy * Math.sin(time * 1.1) + work * 0.05 * Math.sin(time * 0.37 + 2);
     const tiltZ = 0.03 * shift + 0.08 * energy * Math.sin(time * 0.83 + 1) + this.accent.tilt * 0.25;
     this.pose('spine', lean + 0.012 * Math.sin(time * 0.47), turnY, tiltZ);
     this.pose('chest', -0.018 * breath + lean * 0.6 - lift * 0.15, turnY * 0.6 + 0.07 * (this.gestureL - this.gestureR), tiltZ * 0.5);
@@ -482,12 +579,20 @@ export class Body {
     const wag = this.waving * 0.38 * Math.sin(time * 9.5);
     const wagL = this.waveLeft ? wag * gl : 0;
     const wagR = this.waveLeft ? 0 : wag * gr;
-    this.pose('armL', -0.08 - fl[0] * gl + swingL, 0, 0.04 + fl[1] * gl + 0.02 * breath);
-    this.pose('armR', -0.08 - fr[0] * gr + swingR, 0, -0.04 - fr[1] * gr - 0.02 * breath);
-    this.pose('foreL', -0.26 + swingL - fl[2] * gl - 0.12 * gl * beat(3.1, 0), -fl[3] * gl + wagL, 0.1 * gl * beat(2.3, 1), fl[4] * gl * 0.6);
-    this.pose('foreR', -0.26 + swingR - fr[2] * gr - 0.12 * gr * beat(2.8, 2), fr[3] * gr + wagR, 0.1 * gr * beat(2.6, 3), -fr[4] * gr * 0.6);
-    this.pose('handL', -0.2 * gl * (0.5 + emphasis), 0, 0.12 * gl * beat(2.9, 0.5) + fl[5] * gl - dragL, fl[4] * gl * 0.4);
-    this.pose('handR', -0.2 * gr * (0.5 + emphasis), 0, 0.12 * gr * beat(2.5, 2.5) - fr[5] * gr + dragR, -fr[4] * gr * 0.4);
+    // Typing: the arms hold still but for the hands drifting along the keys, and the fingers do the work.
+    const ty = this.typingNow;
+    const calm = 1 - 0.85 * ty;
+    // Side to side along the rows, and a little toward the far keys and back.
+    const reachL = ty * (0.07 * Math.sin(time * 0.9) + 0.035 * Math.sin(time * 2.9 + 1));
+    const reachR = ty * (0.07 * Math.sin(time * 1.1 + 2) + 0.035 * Math.sin(time * 2.5));
+    const farL = ty * (0.04 * Math.sin(time * 0.63 + 0.5) + 0.02 * Math.sin(time * 1.7));
+    const farR = ty * (0.04 * Math.sin(time * 0.71 + 2.4) + 0.02 * Math.sin(time * 1.9 + 1));
+    this.pose('armL', -0.08 - fl[0] * gl + swingL - farL, 0, 0.04 + fl[1] * gl + 0.02 * breath);
+    this.pose('armR', -0.08 - fr[0] * gr + swingR - farR, 0, -0.04 - fr[1] * gr - 0.02 * breath);
+    this.pose('foreL', -0.26 + swingL - fl[2] * gl - 0.12 * calm * gl * beat(3.1, 0), -fl[3] * gl + wagL + reachL, 0.1 * calm * gl * beat(2.3, 1), fl[4] * gl * 0.6);
+    this.pose('foreR', -0.26 + swingR - fr[2] * gr - 0.12 * calm * gr * beat(2.8, 2), fr[3] * gr + wagR + reachR, 0.1 * calm * gr * beat(2.6, 3), -fr[4] * gr * 0.6);
+    this.pose('handL', -0.2 * gl * (0.5 + emphasis), 0, 0.12 * calm * gl * beat(2.9, 0.5) + fl[5] * gl - dragL, fl[4] * gl * 0.4);
+    this.pose('handR', -0.2 * gr * (0.5 + emphasis), 0, 0.12 * calm * gr * beat(2.5, 2.5) - fr[5] * gr + dragR, -fr[4] * gr * 0.4);
 
     // Fingers ease toward the current hand shape, with a slight flutter so they are never frozen.
     const k = ease(dt, 7);
@@ -496,7 +601,9 @@ export class Body {
       this.curlR[i] += (HAND_SHAPES[this.shapeR][i] - this.curlR[i]) * k;
     }
     for (const { left, finger, joint } of this.fingers) {
-      const curl = (left ? this.curlL : this.curlR)[finger] + 0.04 * Math.sin(time * 1.7 + finger * 1.3 + (left ? 0 : 2));
+      // Typing, each finger taps in its own time: quick dips, not a wave.
+      const tap = ty * 0.2 * Math.max(0, Math.sin(time * (9 + finger * 1.7 + (left ? 0 : 0.9)) + finger * 2.1 + (left ? 0 : 1.3))) ** 3;
+      const curl = (left ? this.curlL : this.curlR)[finger] + 0.04 * Math.sin(time * 1.7 + finger * 1.3 + (left ? 0 : 2)) + tap;
       this.turn.setFromAxisAngle(Z, left ? -curl : curl);
       joint.bone.quaternion.copy(joint.parentWorldInv).multiply(this.turn).multiply(joint.parentWorld).multiply(joint.rest);
     }

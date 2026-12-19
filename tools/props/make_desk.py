@@ -18,8 +18,6 @@ def mat(name, color, rough, metal=0.0):
 wood = mat("Wood", (0.36, 0.2, 0.09), 0.6)
 dark = mat("DarkWood", (0.2, 0.11, 0.05), 0.65)
 brass = mat("Brass", (0.75, 0.55, 0.2), 0.35, 1.0)
-paper = mat("Paper", (0.9, 0.87, 0.78), 0.9)
-red = mat("Red", (0.62, 0.12, 0.1), 0.7)
 
 parts = []
 def box(size, loc, material, bevel=0.012):
@@ -46,10 +44,7 @@ for sx in (-1, 1):
 box((0.36, D - 0.16, 0.16), (W / 2 - 0.27, 0, H - 0.125), wood, 0.01)
 box((0.3, 0.02, 0.11), (W / 2 - 0.27, -(D / 2 - 0.07), H - 0.125), dark, 0.008)
 box((0.08, 0.025, 0.02), (W / 2 - 0.27, -(D / 2 - 0.055), H - 0.125), brass, 0.006)
-# things on top: a book, a sheet of paper
-box((0.2, 0.27, 0.035), (-0.32, 0.05, H + 0.0175), red, 0.008)
-box((0.19, 0.26, 0.022), (-0.32, 0.05, H + 0.02), paper, 0.004)
-box((0.21, 0.297, 0.003), (0.1, -0.05, H + 0.0015), paper, 0.001)
+# The top is left bare, so that what is put on the desk (a book: make_book.py) rests flat on it.
 
 bpy.ops.object.select_all(action="DESELECT")
 for p in parts:

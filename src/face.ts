@@ -2,6 +2,8 @@
 // agent, brow and eye emphasis that follows the voice, and small eye darts.
 // Output is ARKit blendshape weights, layered on top of the mouth shapes.
 
+import { T } from './tuning';
+
 export const EXPRESSIONS = ['neutral', 'happy', 'surprised', 'concerned', 'curious', 'thinking'] as const;
 export type Expression = (typeof EXPRESSIONS)[number];
 
@@ -134,7 +136,7 @@ export class Face {
     const k = ease(dt, 6);
     for (const name of new Set([...this.held.keys(), ...Object.keys(preset)])) {
       const current = this.held.get(name) ?? 0;
-      const want = (preset[name] ?? 0) * (speaking && this.opensMouth.has(name) ? Face.OPEN_WHILE_TALKING : 1);
+      const want = Math.min(1, (preset[name] ?? 0) * T.expression_strength) * (speaking && this.opensMouth.has(name) ? Face.OPEN_WHILE_TALKING : 1);
       const next = current + (want - current) * k;
       if (next < 0.001 && !(name in preset)) this.held.delete(name);
       else this.held.set(name, next);

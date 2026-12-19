@@ -18,7 +18,8 @@ export interface ObjectSpec {
   size: number;
   spin: boolean;
   /** Set for an object that stands in the room: floor position in metres, turn in radians, and a multiplier on its real size. Without it the object floats at its place as a display piece. */
-  floor?: { x: number; z: number; turn: number; scale: number };
+  floor?: { x: number; z: number; turn: number; scale: number; on?: string };
+  // `on` names another object standing in the room: this one rests on top of it, not on the floor.
 }
 
 /** Where each place sits: x and y as fractions of the visible half-width and half-height, z in metres toward the camera. */
@@ -82,10 +83,20 @@ const MAX_PARTICLES = 400;
  * Size of an object while it appears, for s from 0 (nothing) to 1 (settled): it swells
  * past full size, dips a little under, and settles, like a cartoon bubble. Returns the
  * sideways and upward scale separately, so it stretches tall on the way up and squashes
- * as it lands. Leaving is a plain shrink.
+ * as it lands. Leaving swells a touch and draws away.
  */
 function popScale(s: number, leaving: boolean): { side: number; up: number } {
-  if (leaving) return { side: s * s, up: s * s };
+  if (leaving) {
+    // The way it came, backwards: a little swell, then it draws up thin and is gone.
+    const u = 1 - s;
+    if (u < 0.3) {
+      const swell = 1 + 0.12 * Math.sin((Math.PI * u) / 0.3);
+      return { side: swell, up: swell };
+    }
+    const v = (u - 0.3) / 0.7;
+    const size = (1 - v) * (1 - v);
+    return { side: size * (1 - 0.3 * v), up: size * (1 + 0.5 * v) };
+  }
   if (s >= 1) return { side: 1, up: 1 };
   // A damped bounce: peaks a third of the way through (18% over by default), dips slightly under at two thirds.
   const damping = -3 * Math.log(Math.min(0.9, Math.max(0.01, T.pop_overshoot)));
@@ -271,6 +282,33 @@ export class Stage {
     return this.props.get(name)?.holder.position;
   }
 
+  private readonly ray = new THREE.Raycaster();
+  private readonly rayFrom = new THREE.Vector3();
+  private static readonly DOWN = new THREE.Vector3(0, -1, 0);
+
+  /** How high the top of whatever object lies under a point is, looking from a little above it to a little below. */
+  surfaceUnder(point: THREE.Vector3): number | undefined {
+    this.ray.set(this.rayFrom.set(point.x, point.y + 0.25, point.z), Stage.DOWN);
+    this.ray.far = 0.6;
+    let top: number | undefined;
+    for (const prop of this.props.values()) {
+      if (prop.leaving || !prop.spec.floor) continue;
+      const hit = this.ray.intersectObject(prop.holder, true)[0];
+      if (hit && (top === undefined || hit.point.y > top)) top = hit.point.y;
+    }
+    return top;
+  }
+
+  /** The middle of a named object, how big a ball holds it, and which way it faces: for a camera shot of it. */
+  objectView(name: string): { center: THREE.Vector3; radius: number; turn: number } | undefined {
+    const prop = this.props.get(name);
+    if (!prop || prop.leaving) return undefined;
+    const scale = prop.spec.floor?.scale ?? prop.holder.scale.y;
+    const height = ((prop.model.userData.height as number) ?? 0.5) * scale;
+    const width = ((prop.model.userData.width as number) ?? 0.5) * scale;
+    return { center: prop.holder.position.clone(), radius: Math.hypot(height, width) / 2, turn: prop.spec.floor?.turn ?? 0 };
+  }
+
   /** Floor position and facing of an object standing in the room, for sitting on it. */
   objectOnFloor(name: string): { x: number; z: number; turn: number } | undefined {
     return this.props.get(name)?.spec.floor;
@@ -344,13 +382,23 @@ export class Stage {
     const out: Array<{ x: number; z: number; radius: number }> = [];
     for (const prop of this.props.values()) {
       const f = prop.spec.floor;
-      if (!f || prop.leaving) continue;
+      // What rests on something else is not in anyone's way: the thing under it is.
+      if (!f || prop.leaving || f.on) continue;
       const height = ((prop.model.userData.height as number) ?? 1) * f.scale;
       const width = ((prop.model.userData.width as number) ?? 0.5) * f.scale;
       if (height < 0.15 || width > 2.5) continue;
       out.push({ x: f.x, z: f.z, radius: width / 2 });
     }
     return out;
+  }
+
+  /** How high off the floor an object's base is: the top of what it rests on, or the floor. */
+  private restingHeight(spec: ObjectSpec, depth = 0): number {
+    const under = spec.floor?.on ? this.props.get(spec.floor.on) : undefined;
+    const f = under?.spec.floor;
+    // Gone, not loaded yet, or resting on each other in a ring: on the floor.
+    if (!under || !f || under.leaving || depth > 4) return 0;
+    return this.restingHeight(under.spec, depth + 1) + (under.model.userData.height as number) * f.scale;
   }
 
   /** The stretch of floor the standing objects cover, for framing a shot of the whole scene. */
@@ -365,7 +413,7 @@ export class Stage {
       out.maxX = Math.max(out.maxX, f.x + half);
       out.minZ = Math.min(out.minZ, f.z - half);
       out.maxZ = Math.max(out.maxZ, f.z + half);
-      out.top = Math.max(out.top, (prop.model.userData.height as number) * f.scale);
+      out.top = Math.max(out.top, this.restingHeight(prop.spec) + (prop.model.userData.height as number) * f.scale);
     }
     return out;
   }
@@ -427,7 +475,7 @@ export class Stage {
   update(time: number, dt: number, viewportHeight: number): void {
     const target = new THREE.Vector3();
     for (const prop of [...this.props.values()]) {
-      prop.shown = THREE.MathUtils.clamp(prop.shown + (prop.leaving ? -dt * 3.2 : dt / Math.max(0.05, T.pop_seconds)), 0, 1);
+      prop.shown = THREE.MathUtils.clamp(prop.shown + (prop.leaving ? -dt / 0.6 : dt / Math.max(0.05, T.pop_seconds)), 0, 1);
       if (prop.leaving && prop.shown === 0) {
         this.dropNow(prop.spec.name);
         continue;
@@ -440,7 +488,7 @@ export class Stage {
         const up = Math.max(0.0001, floor.scale * pop.up);
         prop.holder.scale.set(side, up, side);
         // The base stays on the floor while it stretches and squashes.
-        prop.holder.position.set(floor.x, ((prop.model.userData.height as number) * up) / 2, floor.z);
+        prop.holder.position.set(floor.x, this.restingHeight(prop.spec) + ((prop.model.userData.height as number) * up) / 2, floor.z);
         if (prop.spec.spin) prop.model.rotation.y += dt * 0.6;
         else prop.model.rotation.y = floor.turn;
         prop.mixer?.update(dt);

@@ -28,13 +28,15 @@ Speaking and listening:
 Showing things:
 
 - `show_panel` opens a panel beside the character for things better seen than heard, and can show a picture from a file (a render, a reference, a screenshot); `hide_panel` closes it.
-- `show_object`, `remove_object`, `play_effect`, `play_sound`, `stop_sound` and `set_backdrop` bring 3D models, particle effects, sounds and a scene picture into the view. Objects stand on the floor at real size by default, so several of them make a scene.
-- `set_camera` switches between the talking close-up and a wide shot of the room.
+- `show_object`, `remove_object`, `play_effect`, `play_sound`, `stop_sound` and `set_backdrop` bring 3D models, particle effects, sounds and a scene picture into the view. Objects stand on the floor at real size by default, so several of them make a scene. One object can rest on another (`on`): a computer on a desk, a lamp on a shelf.
+- `set_camera` chooses the shot. `close` (for talking) and `wide` (the whole room) move by themselves. You can also compose a shot: on yourself, another character, an object or the room, framed as tightly as you like, from any angle, with the move timed in seconds. Use it the way a director would: cut to the helper at the desk while you talk about its work, move in on an object you are describing, then go back to `close`. Save a shot you will want again with `save_as`. Do not move the camera on every line.
 
 Acting:
 
 - `walk_to` walks the character to a place or to an object you have shown. To walk while talking, set `walk_to` on `speak` instead: `speak` does not return until the words are finished, so a separate call cannot overlap it.
 - `sit` seats the character on an object standing on the floor, and `stand` gets it up again.
+- `show_scene` opens a whole place to walk around in (rooms, corridors, furniture, lamps) from one model file laid out in a 3D tool, and `remove_scene` closes it. In a scene, `walk_to` takes the places the scene names, or a point as "x, z"; the character finds its own way round walls and through doors, and the camera goes with it. It displays a file that exists; it does not build one.
+- `add_character` brings a second character into the room, and `remove_character` sends it out. It does not speak: you are still the one voice. Use it to show work going on. When you hand a job to a subagent or a background task, you can bring one in, seat it at a desk with `activity` set to `typing`, and send it away when the job reports back. Put the seat and desk there first with `show_object`. One helper is usually enough; do not bring one in for work that takes a few seconds.
 
 Seeing:
 
@@ -50,7 +52,7 @@ Playing:
 Settings, when the person asks:
 
 - `set_language` changes the language of the conversation: English, Spanish, French or Italian. Call it when the person asks to talk in one of those or starts speaking it, then speak that language yourself; the local voice and local recognition follow, and what the person says is written in that language. For a single line in another language (a phrase you are teaching, a quotation), set `language` on that `speak` call instead, and keep the line to that one language. Write numbers, times and prices the way that language writes them; they are read out correctly.
-- `set_character` swaps the character on screen. `set_voice` and `set_listening` switch the voice and the speech recognition between the free local models and the cloud ones.
+- `set_character` swaps the character on screen. `set_look` changes its colours (an outfit, a face, hair) for a character that comes with more than one look; call it with nothing to hear what there is. `set_voice` and `set_listening` switch the voice and the speech recognition between the free local models and the cloud ones.
 - `status` reports how the window is being shown (full screen or not, the camera shot, the person's camera and microphone), which recogniser and voices are in use, and usage where there is any. Show the numbers in a panel.
 - `set_patience` changes how much silence the app waits through before it takes the person to have finished: `auto` (it adjusts by itself), `patient` for an interview or someone who pauses to think, `quick` for rapid back-and-forth.
 - `transcript` returns what has been said so far, by the person and by the character, without waiting. Use it to follow a conversation another agent is holding, or to write notes. It is kept in memory only; save it to a file yourself if the person asks.

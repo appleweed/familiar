@@ -6,6 +6,7 @@ import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { specialAsset } from '@extras';
+import { Looks } from './looks';
 import { Body } from './body';
 import { boneKey, retargetClip, shiftClip, type FittedClip, type TargetRest } from './retarget';
 import { detectRig, type RigProfile } from './rigs';
@@ -87,6 +88,8 @@ export function getLoader(renderer: THREE.WebGLRenderer): GLTFLoader {
 
 export class Avatar {
   readonly root: THREE.Object3D;
+  /** The colours the model can be switched between, if its file offers any. */
+  readonly looks: Looks;
   readonly report: ShapeReport;
   /** Set when the model's shapes are not ARKit but a known profile fits them. */
   readonly rig: RigProfile | undefined;
@@ -136,14 +139,17 @@ export class Avatar {
     const url = typeof source === 'string' ? source : URL.createObjectURL(source);
     try {
       const gltf = await loadGltf(loader, url);
-      return new Avatar(gltf.scene);
+      // Before anything reads the materials: cartoon shading swaps some of them.
+      const looks = await Looks.prepare(gltf);
+      return new Avatar(gltf.scene, looks);
     } finally {
       if (typeof source !== 'string') URL.revokeObjectURL(url);
     }
   }
 
-  private constructor(root: THREE.Object3D) {
+  private constructor(root: THREE.Object3D, looks: Looks) {
     this.root = root;
+    this.looks = looks;
     const other = new Set<string>();
     let meshesWithShapes = 0;
 
@@ -262,6 +268,13 @@ export class Avatar {
     const origin = new THREE.Vector3();
     // Each foot's place at each moment, in metres, in the character's own frame: z is the way it faces.
     const at: THREE.Vector3[][] = [[], []];
+    // Stopping the action only hands the bones back when no other clip is in play. One usually is
+    // by the time a later clip arrives (the walk, at no weight), and the body would be left in the
+    // last pose sampled here: sitting in mid air. So remember the pose and put it back ourselves.
+    const before: Array<[THREE.Object3D, THREE.Vector3, THREE.Quaternion]> = [];
+    this.root.traverse((node) => {
+      if ((node as THREE.Bone).isBone) before.push([node, node.position.clone(), node.quaternion.clone()]);
+    });
     action.reset().play();
     action.setEffectiveWeight(1);
     for (let i = 0; i < SAMPLES; i++) {
@@ -272,8 +285,11 @@ export class Avatar {
       this.root.getWorldPosition(origin);
       feet.forEach((foot, f) => at[f].push(foot!.getWorldPosition(new THREE.Vector3()).sub(origin).applyQuaternion(turn)));
     }
-    // Stopping the action hands every bone back as it was.
     action.stop();
+    for (const [bone, position, quaternion] of before) {
+      bone.position.copy(position);
+      bone.quaternion.copy(quaternion);
+    }
     const step = duration / SAMPLES;
     const raw: number[] = [];
     for (let i = 0; i < SAMPLES; i++) {
@@ -425,9 +441,12 @@ export class Avatar {
   }
 
   /** Lets the arms gesture over a clip, for talking while seated. */
-  setArmFreedom(free: boolean): void {
+  setArmFreedom(free: boolean, whole = false): void {
     this.armFreedomTarget = free ? 1 : 0;
+    this.armsWhole = whole;
   }
+  /** The arms are wholly the body's and none of the clip's: for a pose held at a desk, which the lap must not pull down. */
+  private armsWhole = false;
 
   /** Where the head is now, for a camera that follows it. */
   headPosition(out: THREE.Vector3): THREE.Vector3 {
@@ -474,13 +493,13 @@ export class Avatar {
     this.body.update(time, dt, this.headEnergy, this.headNod);
     if (w > 0) {
       this.armFreedom += (this.armFreedomTarget - this.armFreedom) * (1 - Math.exp(-dt * 4));
-      const loosen = 1 - 0.6 * this.armFreedom;
+      const loosen = 1 - (this.armsWhole ? 1 : 0.6) * this.armFreedom;
       for (const d of this.driven) {
         if (d.procedural) d.bone.quaternion.slerp(d.clip, w * d.share * (d.bone === this.head ? 1 : loosen));
         else d.bone.quaternion.copy(d.rest).slerp(d.clip, w);
       }
       this.hips?.position.copy(this.hipsRest).lerp(this.hipsClip, w);
-      const guarded = this.armFreedom > 0.01 && Boolean(this.activeClip?.startsWith('sit'));
+      const guarded = this.armFreedom > 0.01 && !this.armsWhole && Boolean(this.activeClip?.startsWith('sit'));
       if (guarded) this.keepHandsAboveSeat(w);
       if (this.forearmLift > 0.001) {
         // A turn about the character's own side-to-side axis, bending the elbow further.
@@ -530,6 +549,7 @@ export class Avatar {
   private readonly swayQuat = new THREE.Quaternion();
 
   private headEnergy = 0;
+  private nodAt = 0;
   private headNod = 0;
   /** Radians; positive turns toward the viewer's right. */
   private headYaw = 0;
@@ -541,7 +561,14 @@ export class Avatar {
    */
   setHeadMotion(energy: number, nod: number, yaw = 0): void {
     this.headEnergy = energy;
-    this.headNod = nod;
+    // A realistic face needs the dip on a stressed syllable to ease in; a cartoon one can snap. Above 1 the dip follows
+    // the stress more slowly, and is lifted a little so that the slower dip still reaches about as far.
+    const soft = T.stress_nod_softness;
+    const now = performance.now() / 1000;
+    const dt = Math.min(0.1, Math.max(0, now - this.nodAt));
+    this.nodAt = now;
+    if (soft <= 1) this.headNod = nod;
+    else this.headNod += (nod * Math.sqrt(Math.min(soft, 4)) - this.headNod) * (1 - Math.exp((-dt * 14) / soft));
     this.headYaw = yaw;
   }
 

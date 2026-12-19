@@ -16,6 +16,14 @@ export const TUNING_DEFAULTS = {
   gesture_size: 1,
   /** Multiplies the idle drift of the head. */
   head_sway: 1,
+  /** How gently the head dips on a stressed syllable. 1 follows the stress at once; above 1 eases into it. */
+  stress_nod_softness: 1,
+  /** Multiplies how strongly the face takes an expression (a smile, a frown). Faces differ: one that rests in a pout needs more to smile. */
+  expression_strength: 1,
+  /** Multiplies how long the mouth takes to glide into and out of each speech shape. Above 1 is softer; a realistic face needs more than a cartoon one. */
+  lip_sync_softness: 1,
+  /** Multiplies how far the mouth moves for speech. */
+  mouth_size: 1,
   /** Seconds to cross-fade from the end of sitting down into the seated idle. */
   sit_to_idle_fade_seconds: 0.45,
   /** Seconds to cross-fade from the seated idle into standing up. */
@@ -28,6 +36,16 @@ export const TUNING_DEFAULTS = {
   camera_push_in_rate: 2.1,
   /** How long to wait for more when a phrase stops mid-sentence, before taking it as finished. 0 turns the wait off. */
   unfinished_phrase_wait_seconds: 1.3,
+  /** Multiplies the main light on the character: warm, high and to one side, and the one that casts shadows. */
+  key_light: 1,
+  /** Multiplies the dim cool light that fills the shadows from the other side. */
+  fill_light: 1,
+  /** Multiplies the two lights behind the character that brighten its edges. */
+  rim_light: 1,
+  /** Multiplies the soft, even light from all round. More of it flattens the shading. */
+  room_light: 1,
+  /** Multiplies the brightness of the whole picture. */
+  exposure: 1,
   /** How far past full size an object swells as it pops in (0.18 is 18%). */
   pop_overshoot: 0.18,
   /** How long an object's pop-in takes. */
@@ -45,6 +63,10 @@ export const CHARACTER_KEYS: ReadonlySet<string> = new Set<TuningKey>([
   'walk_speed_scale',
   'gesture_size',
   'head_sway',
+  'stress_nod_softness',
+  'expression_strength',
+  'lip_sync_softness',
+  'mouth_size',
   'sit_to_idle_fade_seconds',
   'idle_to_stand_fade_seconds',
   'stand_to_walk_fade_seconds',
