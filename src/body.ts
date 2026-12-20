@@ -158,9 +158,18 @@ export class Body {
   private readonly formL: number[] = [...ARM_FORMS.rest];
   private readonly formR: number[] = [...ARM_FORMS.rest];
 
-  private readonly fingers: Array<{ left: boolean; finger: number; joint: Joint }> = [];
+  private readonly fingers: Array<{ left: boolean; finger: number; joint: Joint; axis: THREE.Vector3 }> = [];
   private shapeL: HandShape = 'relaxed';
   private shapeR: HandShape = 'relaxed';
+  /** The head as a ball, for keeping the hands out of it: its bone, the ball's height above the bone and its radius. */
+  private headBone?: THREE.Object3D;
+  private headRise = 0;
+  private headRadius = 0;
+  /** How far each forearm is swung away right now to keep its hand clear of the head, in radians. */
+  private clearL = 0;
+  private clearR = 0;
+  private readonly headAt = new THREE.Vector3();
+  private readonly handAt = new THREE.Vector3();
   private readonly curlL = [...HAND_SHAPES.relaxed];
   private readonly curlR = [...HAND_SHAPES.relaxed];
   private holdUntil = 0;
@@ -265,6 +274,29 @@ export class Body {
       arm.quaternion.copy(this.reachWas[0].slerp(arm.quaternion, weight));
       fore.quaternion.copy(this.reachWas[1].slerp(fore.quaternion, weight));
     }
+  }
+
+  /**
+   * How far to swing a forearm away so its hand stays out of the head: more while any part of the hand is inside the
+   * head's ball (as posed last frame), easing back once it is clear. (Swinging the upper arm outward instead was tried:
+   * with the elbow bent it carries the hand into the face.)
+   */
+  private clearOfHead(left: boolean, now: number, dt: number): number {
+    if (!this.headBone) return 0;
+    // A hand that is meant to be at the face (a finger at the cheek, fists under the chin) is left where it is put.
+    const form = left ? this.formNameL : this.formNameR;
+    if (form === 'chin' || form === 'clasp') return now - now * Math.min(1, 1.2 * dt);
+    this.headBone.getWorldPosition(this.headAt);
+    this.headAt.y += this.headRise;
+    const reach = this.headRadius + 0.02;
+    let inside = 0;
+    const measure = (bone?: THREE.Object3D) => {
+      if (bone) inside = Math.max(inside, reach - bone.getWorldPosition(this.handAt).distanceTo(this.headAt));
+    };
+    measure(this.joints.get(left ? 'handL' : 'handR')?.bone);
+    for (const f of this.fingers) if (f.left === left) measure(f.joint.bone.children[0] ?? f.joint.bone);
+    const next = inside > 0 ? now + inside * 40 * dt : now - now * Math.min(1, 1.2 * dt);
+    return THREE.MathUtils.clamp(next, 0, 0.8);
   }
 
   /** How far below its knuckles a hand's lowest fingertip hangs, as posed now. */
@@ -384,7 +416,8 @@ export class Body {
     }
 
     // Fingers are recorded flat, as modelled, and curled every frame (see HAND_SHAPES).
-    // With the arms down the palms face the thighs, so curling is a turn about z.
+    // With the arms down the palms face the thighs, so curling is roughly a turn about z. That is only the fallback:
+    // each joint's own hinge is worked out below from the way its finger points and the way the palm faces.
     root.traverse((obj) => {
       if (!(obj as THREE.Bone).isBone || !obj.parent) return;
       const m = /^(?:mixamorig:?)?(left|right)hand(index|middle|ring|pinky)[123]$/i.exec(obj.name);
@@ -397,8 +430,54 @@ export class Body {
         left,
         finger,
         joint: { bone: obj, rest: obj.quaternion.clone(), parentWorld, parentWorldInv: parentWorld.clone().invert() },
+        axis: new THREE.Vector3(0, 0, left ? -1 : 1),
       });
     });
+    // A hand is rarely modelled square to the body: it is turned a little at the wrist and its fingers are spread. Curled
+    // about z, such fingers bend sideways. So each joint curls about its own hinge: across the finger, in the palm's plane.
+    for (const side of [true, false]) {
+      const hand = this.fingers.filter((f) => f.left === side);
+      const knuckle = (finger: number) => hand.find((f) => f.finger === finger && /1$|_01_/.test(f.joint.bone.name))?.joint.bone;
+      const index = knuckle(0);
+      const pinky = knuckle(3);
+      if (!index || !pinky) continue;
+      const at = (b: THREE.Object3D) => b.getWorldPosition(new THREE.Vector3());
+      const across = at(pinky).sub(at(index));
+      const along = new THREE.Vector3();
+      const points = new Map<THREE.Object3D, THREE.Vector3>();
+      for (const f of hand) {
+        const next = f.joint.bone.children.find((c) => (c as THREE.Bone).isBone);
+        // The last joint has nothing after it to point at: it points the way the joint before it does.
+        const from = next ? f.joint.bone : f.joint.bone.parent!;
+        const to = next ?? f.joint.bone;
+        const point = at(to).sub(at(from));
+        if (point.lengthSq() < 1e-10) continue;
+        along.add(point.normalize());
+        points.set(f.joint.bone, point);
+      }
+      if (along.lengthSq() < 1e-10 || across.lengthSq() < 1e-10) continue;
+      // Out of the palm: the thumb is on the index side, so the two hands turn opposite ways.
+      const palm = side ? across.clone().cross(along) : along.clone().cross(across);
+      if (palm.lengthSq() < 1e-10) continue;
+      palm.normalize();
+      for (const f of hand) {
+        const hinge = points.get(f.joint.bone)?.clone().cross(palm);
+        if (hinge && hinge.lengthSq() > 1e-6) f.axis.copy(hinge.normalize());
+      }
+    }
+
+    // The head, measured once: from its bone to the top of the character. Arm shapes are set by eye on one character, and
+    // on another with a bigger head or shorter arms the same shape puts a raised hand inside the head.
+    root.traverse((obj) => {
+      if ((obj as THREE.Bone).isBone && /^(?:mixamorig:?)?head$/i.test(obj.name)) this.headBone ??= obj;
+    });
+    if (this.headBone) {
+      const tall = new THREE.Box3().setFromObject(root).max.y - this.headBone.getWorldPosition(this.headAt).y;
+      if (tall > 0 && Number.isFinite(tall)) {
+        this.headRise = 0.5 * tall;
+        this.headRadius = 0.5 * tall;
+      } else this.headBone = undefined;
+    }
 
     for (const [key, bone] of bones) {
       const parentWorld = bone.parent!.getWorldQuaternion(new THREE.Quaternion());
@@ -587,10 +666,12 @@ export class Body {
     const reachR = ty * (0.07 * Math.sin(time * 1.1 + 2) + 0.035 * Math.sin(time * 2.5));
     const farL = ty * (0.04 * Math.sin(time * 0.63 + 0.5) + 0.02 * Math.sin(time * 1.7));
     const farR = ty * (0.04 * Math.sin(time * 0.71 + 2.4) + 0.02 * Math.sin(time * 1.9 + 1));
+    this.clearL = this.clearOfHead(true, this.clearL, dt);
+    this.clearR = this.clearOfHead(false, this.clearR, dt);
     this.pose('armL', -0.08 - fl[0] * gl + swingL - farL, 0, 0.04 + fl[1] * gl + 0.02 * breath);
     this.pose('armR', -0.08 - fr[0] * gr + swingR - farR, 0, -0.04 - fr[1] * gr - 0.02 * breath);
-    this.pose('foreL', -0.26 + swingL - fl[2] * gl - 0.12 * calm * gl * beat(3.1, 0), -fl[3] * gl + wagL + reachL, 0.1 * calm * gl * beat(2.3, 1), fl[4] * gl * 0.6);
-    this.pose('foreR', -0.26 + swingR - fr[2] * gr - 0.12 * calm * gr * beat(2.8, 2), fr[3] * gr + wagR + reachR, 0.1 * calm * gr * beat(2.6, 3), -fr[4] * gr * 0.6);
+    this.pose('foreL', -0.26 + swingL - fl[2] * gl - 0.12 * calm * gl * beat(3.1, 0), -fl[3] * gl + wagL + reachL, 0.1 * calm * gl * beat(2.3, 1) - this.clearL, fl[4] * gl * 0.6);
+    this.pose('foreR', -0.26 + swingR - fr[2] * gr - 0.12 * calm * gr * beat(2.8, 2), fr[3] * gr + wagR + reachR, 0.1 * calm * gr * beat(2.6, 3) + this.clearR, -fr[4] * gr * 0.6);
     this.pose('handL', -0.2 * gl * (0.5 + emphasis), 0, 0.12 * calm * gl * beat(2.9, 0.5) + fl[5] * gl - dragL, fl[4] * gl * 0.4);
     this.pose('handR', -0.2 * gr * (0.5 + emphasis), 0, 0.12 * calm * gr * beat(2.5, 2.5) - fr[5] * gr + dragR, -fr[4] * gr * 0.4);
 
@@ -600,11 +681,11 @@ export class Body {
       this.curlL[i] += (HAND_SHAPES[this.shapeL][i] - this.curlL[i]) * k;
       this.curlR[i] += (HAND_SHAPES[this.shapeR][i] - this.curlR[i]) * k;
     }
-    for (const { left, finger, joint } of this.fingers) {
+    for (const { left, finger, joint, axis } of this.fingers) {
       // Typing, each finger taps in its own time: quick dips, not a wave.
       const tap = ty * 0.2 * Math.max(0, Math.sin(time * (9 + finger * 1.7 + (left ? 0 : 0.9)) + finger * 2.1 + (left ? 0 : 1.3))) ** 3;
       const curl = (left ? this.curlL : this.curlR)[finger] + 0.04 * Math.sin(time * 1.7 + finger * 1.3 + (left ? 0 : 2)) + tap;
-      this.turn.setFromAxisAngle(Z, left ? -curl : curl);
+      this.turn.setFromAxisAngle(axis, curl);
       joint.bone.quaternion.copy(joint.parentWorldInv).multiply(this.turn).multiply(joint.parentWorld).multiply(joint.rest);
     }
   }

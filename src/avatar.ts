@@ -489,7 +489,7 @@ export class Avatar {
       if (this.hips) this.hipsClip.copy(this.hips.position);
     }
     this.updateBlink(time);
-    this.updateSway(time);
+    this.updateSway(time, dt);
     this.body.update(time, dt, this.headEnergy, this.headNod);
     if (w > 0) {
       this.armFreedom += (this.armFreedomTarget - this.armFreedom) * (1 - Math.exp(-dt * 4));
@@ -576,11 +576,21 @@ export class Avatar {
   headDriftYaw = 0;
   headDriftPitch = 0;
 
-  private updateSway(time: number): void {
+  /** The head's turn as it is now, and how fast it is changing, for easing it (see head_motion_softness). */
+  private readonly swayNow = new THREE.Vector3();
+  private readonly swaySpeed = new THREE.Vector3();
+  private swayEnergy = 0;
+
+  private updateSway(time: number, dt: number): void {
+    // The voice's energy rises and falls with every syllable. It sets how wide the drift is, so used as it comes it makes
+    // the head pulse with the loudness. A soft head follows it slowly: how lively the speech is, not each syllable.
+    const soft = Math.max(1, T.head_motion_softness);
+    if (soft <= 1) this.swayEnergy = this.headEnergy;
+    else this.swayEnergy += (this.headEnergy - this.swayEnergy) * (1 - Math.exp((-dt * 2.5) / soft));
     // Sums of slow sines at unrelated rates: reads as idle drift, never loops visibly.
-    const a = 0.035 * T.head_sway * (1 + this.headEnergy * 2);
+    const a = 0.035 * T.head_sway * (1 + this.swayEnergy * 2);
     // Faster wobble that only appears while talking.
-    const talk = 0.028 * this.headEnergy;
+    const talk = 0.028 * this.swayEnergy;
     this.swayEuler.set(
       a * 0.6 * Math.sin(time * 0.71) + a * 0.3 * Math.sin(time * 1.93) + talk * Math.sin(time * 3.1) + 0.06 * this.headNod + this.body.headPitch,
       a * Math.sin(time * 0.43) + a * 0.4 * Math.sin(time * 1.17) + talk * Math.sin(time * 2.3) + this.headYaw,
@@ -595,6 +605,17 @@ export class Avatar {
       const most = 0.02;
       if (toward > most) this.swayEuler.y = side * (most + (toward - most) * (1 - Math.abs(hand)));
     }
+    // A soft head does not go straight to where it is asked: it is drawn there as if on a spring that never overshoots,
+    // so it speeds up and slows down gradually and a nod, a tilt and a turn run into each other without a corner.
+    if (soft > 1 && dt > 0) {
+      const rate = 18 / soft;
+      const step = Math.min(dt, 0.05);
+      for (const axis of ['x', 'y', 'z'] as const) {
+        this.swaySpeed[axis] += (rate * rate * (this.swayEuler[axis] - this.swayNow[axis]) - 2 * rate * this.swaySpeed[axis]) * step;
+        this.swayNow[axis] += this.swaySpeed[axis] * step;
+      }
+      this.swayEuler.set(this.swayNow.x, this.swayNow.y, this.swayNow.z);
+    } else this.swayNow.set(this.swayEuler.x, this.swayEuler.y, this.swayEuler.z);
     // How far the head has drifted off the person, apart from any turn it means to make.
     this.headDriftYaw = this.swayEuler.y - this.headYaw;
     this.headDriftPitch = this.swayEuler.x;

@@ -18,6 +18,8 @@ export const TUNING_DEFAULTS = {
   head_sway: 1,
   /** How gently the head dips on a stressed syllable. 1 follows the stress at once; above 1 eases into it. */
   stress_nod_softness: 1,
+  /** How smoothly the head moves as a whole. 1 goes straight to each nod, tilt and turn; above 1 it eases into and out of them, and its liveliness follows the speech and not each syllable. A realistic face needs about 2. */
+  head_motion_softness: 1,
   /** Multiplies how strongly the face takes an expression (a smile, a frown). Faces differ: one that rests in a pout needs more to smile. */
   expression_strength: 1,
   /** Multiplies how long the mouth takes to glide into and out of each speech shape. Above 1 is softer; a realistic face needs more than a cartoon one. */
@@ -64,6 +66,7 @@ export const CHARACTER_KEYS: ReadonlySet<string> = new Set<TuningKey>([
   'gesture_size',
   'head_sway',
   'stress_nod_softness',
+  'head_motion_softness',
   'expression_strength',
   'lip_sync_softness',
   'mouth_size',
