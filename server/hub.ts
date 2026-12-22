@@ -684,6 +684,9 @@ export class Hub {
   /** Tells the page who is in the room, or that there is none: it shows that, and clears visitors away. */
   roomChanged(): void {
     this.send(this.roomState());
+    // Everyone already there, which on joining is the host and any earlier guests: they sent no
+    // "joined" of their own. Showing one that is already on screen changes nothing.
+    for (const member of this.room.members) this.send({ type: 'stage', op: 'visitor', ...member });
   }
 
   /** Who this copy is in a room: the name its person chose, and the character and looks on screen. */
