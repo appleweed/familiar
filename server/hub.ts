@@ -17,6 +17,7 @@ import { tuningOverrides } from './tuning.js';
 import { findCharacter } from './characters.js';
 import { chosenVoice } from './settings.js';
 import { loadSaved, SAVE_MAX, writeSaved, type Kind } from './games.js';
+import { Room } from './room.js';
 
 export type PanelSide = 'left' | 'right';
 
@@ -49,12 +50,15 @@ export interface SceneInfo {
 
 export type AvatarState = 'idle' | 'listening' | 'thinking' | 'speaking';
 
-/** Something the person said (heard by the microphone) or did (seen by the camera), that a game reported, or that changed in the window. */
+/**
+ * Something the person said (heard by the microphone) or did (seen by the camera), that a game
+ * reported, that changed in the window, or that another person's agent said in the room.
+ */
 export interface PersonEvent {
-  kind: 'said' | 'seen' | 'game' | 'window';
+  kind: 'said' | 'seen' | 'game' | 'window' | 'room';
   text: string;
   at: number;
-  /** For a report: the name of the game or app it came from. */
+  /** For a report: the name of the game or app it came from. For the room: the name of who said it. */
   from?: string;
 }
 
@@ -176,6 +180,8 @@ export class Hub {
       if (this.scene) ws.send(JSON.stringify({ type: 'stage', op: 'scene', ...this.scene }));
       for (const object of this.objects.values()) ws.send(JSON.stringify({ type: 'stage', op: 'object', ...object }));
       for (const [id, to] of this.company) ws.send(JSON.stringify({ type: 'stage', op: 'company', id, ...to }));
+      ws.send(JSON.stringify(this.roomState()));
+      for (const member of this.room.members) ws.send(JSON.stringify({ type: 'stage', op: 'visitor', ...member }));
       if (this.cameraNow) ws.send(JSON.stringify({ type: 'stage', op: 'camera', ...this.cameraNow }));
       // The game comes back too, though from its beginning: a page's own state does not survive a reload.
       if (this.game) ws.send(JSON.stringify({ type: 'game', op: 'open', ...this.game, saved: loadSaved(this.game) }));
@@ -192,6 +198,7 @@ export class Hub {
           req?: number; ok?: boolean; wake?: boolean; language?: string | null; kilobytes?: number;
           fullscreen?: boolean;
           shot?: string;
+          yes?: boolean; x?: number; z?: number;
           note?: string; looks?: unknown[]; current?: unknown; url?: string; places?: unknown; width?: number; depth?: number; walkable?: boolean;
         };
         try {
@@ -212,8 +219,22 @@ export class Hub {
         } else if (msg.type === 'panel-closed' && (msg.side === 'left' || msg.side === 'right')) {
           this.panels.delete(msg.side);
           this.dismissed.push(msg.side);
+        } else if (msg.type === 'answered' && typeof msg.id === 'number') {
+          const answer = this.asks.get(msg.id);
+          this.asks.delete(msg.id);
+          answer?.(msg.yes === true);
+        } else if (msg.type === 'room-leave') {
+          // The person's own button: it works whatever the agent is doing.
+          if (this.room.leave()) {
+            this.record('window', 'The person left the room with the button in the window.');
+            this.roomChanged();
+          }
+        } else if (msg.type === 'at' && typeof msg.x === 'number' && typeof msg.z === 'number') {
+          this.room.move(msg.x, msg.z);
         } else if (msg.type === 'character' && typeof msg.character === 'string') {
           this.character = msg.character.slice(0, 40);
+          this.lookNow = [];
+          this.room.setProfile(this.character, []);
           // Each character has its own tuning: put the last one's back to the defaults and apply this one's.
           this.send({ type: 'stage', op: 'tune', reset: true, values: tuningOverrides(this.character) });
         } else if (msg.type === 'scene-ready' && typeof msg.url === 'string' && msg.url === this.scene?.url) {
@@ -227,6 +248,7 @@ export class Hub {
           this.lookList = msg.looks.slice(0, 60).map((l: unknown) => String(l).slice(0, 80));
           const current = msg.current && typeof msg.current === 'object' ? (msg.current as Record<string, unknown>) : {};
           this.lookNow = Object.entries(current).slice(0, 20).map(([group, choice]) => `${group.slice(0, 40)}: ${String(choice).slice(0, 40)}`);
+          this.room.setProfile(this.character ?? '', this.lookNow);
         } else if (msg.type === 'camera') {
           this.cameraOn = Boolean(msg.on);
           if (!this.cameraOn) this.present = null;
@@ -333,6 +355,9 @@ export class Hub {
         this.gameReady = false;
         for (const pending of this.gameAsks.values()) pending({ ok: false, text: 'The avatar page was closed.' });
         this.gameAsks.clear();
+        // Nobody is there to agree to anything.
+        for (const answer of this.asks.values()) answer(false);
+        this.asks.clear();
       });
     });
   }
@@ -621,6 +646,87 @@ export class Hub {
     for (const g of gone) this.company.delete(g);
     if (gone.length) this.send({ type: 'stage', op: 'company-leave', id });
     return gone;
+  }
+
+  // --- The room: other copies of Familiar joined to this one (see room.ts). Their characters are
+  // shown as visitors, and what their agents say reaches this copy's agent marked as theirs.
+  readonly room = new Room({
+    joined: (member) => {
+      this.send({ type: 'stage', op: 'visitor', ...member });
+      this.record('window', `${JSON.stringify(member.name)} came into the room.`);
+      this.nudge();
+      this.roomChanged();
+    },
+    left: (member) => {
+      this.send({ type: 'stage', op: 'visitor-leave', id: member.id });
+      this.record('window', `${JSON.stringify(member.name)} left the room.`);
+      this.roomChanged();
+    },
+    said: (member, text) => {
+      this.send({ type: 'stage', op: 'visitor-say', id: member.id, text });
+      this.record('room', text, member.name);
+      this.nudge();
+    },
+    moved: (member) => this.send({ type: 'stage', op: 'visitor-move', id: member.id, x: member.x, z: member.z }),
+    changed: (member) => this.send({ type: 'stage', op: 'visitor', ...member }),
+    closed: (why) => {
+      this.record('window', `The room is over: ${why}`);
+      this.nudge();
+      this.roomChanged();
+    },
+  });
+
+  private roomState(): object {
+    const { room } = this;
+    return { type: 'stage', op: 'room', open: room.open, hosting: room.hosting, others: room.members.map((m) => m.name), invite: room.invite };
+  }
+
+  /** Tells the page who is in the room, or that there is none: it shows that, and clears visitors away. */
+  roomChanged(): void {
+    this.send(this.roomState());
+  }
+
+  /** Who this copy is in a room: the name its person chose, and the character and looks on screen. */
+  roomProfile(name: string): { name: string; character: string; looks: string[] } {
+    return { name, character: this.character ?? '', looks: this.lookNow };
+  }
+
+  /** Shows this copy's own words to the room over its own character, so the person sees what was sent. */
+  showSaid(text: string): void {
+    this.send({ type: 'stage', op: 'visitor-say', id: 'me', text });
+  }
+
+  /** Something has happened that the agent should hear of now: a listen that is waiting returns. */
+  private nudge(): void {
+    if (this.heard.length) return;
+    if (this.waiter) {
+      const resolve = this.waiter;
+      this.waiter = null;
+      this.setState('thinking');
+      resolve(null);
+    } else this.nudged = true;
+  }
+  /** A nudge came with nobody listening: the next listen returns at once. */
+  private nudged = false;
+
+  private readonly asks = new Map<number, (yes: boolean) => void>();
+
+  /**
+   * Asks the person something in the window that only they may agree to, and resolves with their
+   * answer. No answer in time is a no. The agent cannot answer for them: the page takes a click.
+   */
+  askPerson(title: string, text: string, yes: string, waitMs = 45_000): Promise<boolean> {
+    this.requireOpenPage();
+    const id = this.nextId++;
+    return new Promise<boolean>((resolve) => {
+      this.asks.set(id, resolve);
+      setTimeout(() => {
+        if (!this.asks.delete(id)) return;
+        this.send({ type: 'ask-cancel', id });
+        resolve(false);
+      }, waitMs);
+      this.send({ type: 'ask', id, title, text, yes });
+    });
   }
 
   /** Swaps the character on screen for another of the built-in ones. */
@@ -934,12 +1040,14 @@ export class Hub {
   listen(timeoutMs: number, signal?: AbortSignal): Promise<string | null> {
     this.requirePage();
     if (this.heard.length > 0) {
+      this.nudged = false;
       this.setState('thinking');
       if (this.turn) this.turn.deliveredAt = Date.now();
       return Promise.resolve(this.heard.splice(0).join(' '));
     }
-    if (this.gameWaits || Date.now() - this.answeredAt < 4000) {
+    if (this.gameWaits || this.nudged || Date.now() - this.answeredAt < 4000) {
       this.gameWaits = false;
+      this.nudged = false;
       this.answeredAt = 0;
       this.setState('thinking');
       return Promise.resolve(null);

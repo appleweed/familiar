@@ -311,7 +311,7 @@ export class Companion {
   }
 }
 
-/** Everyone in the room besides the main character, by character id. */
+/** Everyone in the room besides the main character, by character id, or by another key for a visitor. */
 export class Company {
   private readonly all = new Map<string, Companion>();
   private readonly loading = new Set<string>();
@@ -349,16 +349,19 @@ export class Company {
     return [...this.all.values()].filter((c) => c.inRoom);
   }
 
-  /** Brings a character in from the side, or returns it if it is here already. */
-  async bring(character: Listed, side: number): Promise<Companion | undefined> {
-    const here = this.all.get(character.id);
+  /**
+   * Brings a character in from the side, or returns it if it is here already. `key` is what it is
+   * known by in the room: its own id, unless the same character may be here more than once.
+   */
+  async bring(character: Listed, side: number, key = character.id): Promise<Companion | undefined> {
+    const here = this.all.get(key);
     if (here && !here.leaving) return here;
-    if (this.loading.has(character.id)) return undefined;
-    this.loading.add(character.id);
+    if (this.loading.has(key)) return undefined;
+    this.loading.add(key);
     try {
       const one = await Companion.load(character, this.renderer, side);
       // One that was on its way out is replaced by the one coming in.
-      const old = this.all.get(character.id);
+      const old = this.all.get(key);
       if (old) this.scene.remove(old.avatar.root);
       one.walker.obstacles = this.obstacles;
       one.walker.route = this.route;
@@ -367,11 +370,11 @@ export class Company {
         one.door = this.door;
         one.walker.place(this.door.x, this.door.z, this.door.turn);
       }
-      this.all.set(character.id, one);
+      this.all.set(key, one);
       this.scene.add(one.avatar.root);
       return one;
     } finally {
-      this.loading.delete(character.id);
+      this.loading.delete(key);
     }
   }
 

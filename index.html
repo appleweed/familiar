@@ -52,8 +52,8 @@
       #open-settings { width: 40px; height: 40px; color: var(--muted); }
       #open-settings:hover { color: var(--text); }
       /* The Settings sheet. */
-      #settings, #connect { padding: 0; border: 0; background: transparent; color: var(--text); width: min(560px, calc(100vw - 24px)); max-height: min(86vh, 760px); }
-      #settings::backdrop, #connect::backdrop { background: rgb(8 10 16 / 55%); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); }
+      #settings, #connect, #roomsheet { padding: 0; border: 0; background: transparent; color: var(--text); width: min(560px, calc(100vw - 24px)); max-height: min(86vh, 760px); }
+      #settings::backdrop, #connect::backdrop, #roomsheet::backdrop { background: rgb(8 10 16 / 55%); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); }
       .set-card {
         display: flex; flex-direction: column; max-height: min(86vh, 760px); border-radius: 18px; overflow: hidden;
         background: linear-gradient(180deg, rgb(28 34 48 / 96%), rgb(14 17 25 / 97%)); box-shadow: inset 0 0 0 1px var(--line), 0 24px 70px rgb(0 0 0 / 55%);
@@ -150,6 +150,14 @@
       #how[hidden] { display: none; }
       .connect-command { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; background: rgb(0 0 0 / 30%); box-shadow: inset 0 0 0 1px var(--line); }
       #connect a { color: var(--accent); }
+      /* A room shared with other people's Familiars (src/room.ts). */
+      #room { min-height: 40px; padding: 0 16px; border-radius: 20px; color: var(--text); font: inherit; cursor: pointer; }
+      #room[hidden] { display: none; }
+      #room::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: var(--live); }
+      .room-ask { color: var(--text); margin-top: 16px; }
+      .room-buttons { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+      button.quiet.room-yes { background: var(--accent); color: #1a1210; box-shadow: none; font-weight: 650; }
+      button.quiet.room-leave { margin-top: 20px; color: var(--hold); }
       .connect-command code { flex: 1; min-width: 0; font: 13px/1.5 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; user-select: all; }
       @media (prefers-reduced-motion: reduce) { #seen, .round { transition: none; } }
       #drop {
@@ -306,6 +314,7 @@
     <div id="popups"></div>
     <section id="game" aria-label="Game" hidden></section>
     <div id="talk">
+      <button id="room" class="glass" type="button" title="The room you are in" hidden></button>
       <div id="state" class="glass" role="status">Not started</div>
       <button id="open-settings" class="round glass" type="button" aria-label="Settings" title="Settings"></button>
     </div>
@@ -324,6 +333,7 @@
     </div>
     <dialog id="settings" aria-label="Settings"></dialog>
     <dialog id="connect" aria-label="Connect Claude Code"></dialog>
+    <dialog id="roomsheet" aria-label="Room"></dialog>
     <div id="drop">Drop a .glb to load it</div>
     <div id="loading" role="status" aria-live="polite"><img src="/favicon.png" alt=""><span>Loading<span>.</span><span>.</span><span>.</span></span></div>
     <script type="module" src="/src/main.ts"></script>

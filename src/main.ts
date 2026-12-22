@@ -18,6 +18,8 @@ import { ICONS, seenChip } from './icons';
 import { DEFAULT_CHARACTER, EXTRAS, type Listed } from './characters';
 import { GESTURES, type Gesture } from './gestures';
 import { ThoughtBubble } from './thought';
+import { ask, cancelAsk, setRoom } from './room';
+import { Visitors, type VisitorNews } from './visitors';
 import { Speaker } from './speech';
 import { T, applyTune, boneOffsets, resetTuning } from './tuning';
 import { EFFECTS, PLACES, Stage, type Effect, type Place } from './stage';
@@ -196,6 +198,10 @@ function aimComposed(c: Composed): boolean {
 let shot: 'close' | 'wide' = 'close';
 /** A wide shot is also held until this time (seconds on the render clock) after something is placed in the room. */
 let wideUntil = 0;
+/** True while this copy is in a room with other people's Familiars. */
+let inRoom = false;
+/** The last place the room was told this character went. */
+let atSent = '';
 let now = 0;
 /** How long after stopping before the camera moves back in, in seconds. */
 const SETTLE = 0.35;
@@ -537,6 +543,30 @@ function handleStage(msg: Record<string, unknown>): void {
     // A full set, for the character now on screen: nothing of the last character's carries over.
     if (msg.reset === true) resetTuning();
     for (const [key, value] of Object.entries(values)) applyTune(key, typeof value === 'number' && Number.isFinite(value) ? value : null);
+  } else if (msg.op === 'room') {
+    inRoom = msg.open === true;
+    const others = Array.isArray(msg.others) ? msg.others.map(String) : [];
+    setRoom({ open: inRoom, hosting: msg.hosting === true, others, invite: str(msg.invite) }, () => sendLink({ type: 'room-leave' }));
+    if (!inRoom) visitors.clear();
+    atSent = '';
+  } else if (msg.op === 'visitor' && str(msg.id)) {
+    const news: VisitorNews = {
+      id: str(msg.id), name: str(msg.name, 'Guest'), character: str(msg.character),
+      looks: Array.isArray(msg.looks) ? msg.looks.map(String) : [], x: num(msg.x, 0), z: num(msg.z, 0),
+    };
+    // On a page that has just opened, the list of characters may not have arrived yet.
+    void (async () => {
+      for (let i = 0; i < 40 && !available.length; i++) await new Promise((r) => setTimeout(r, 250));
+      await visitors.show(news);
+    })();
+  } else if (msg.op === 'visitor-leave') {
+    visitors.leave(str(msg.id));
+  } else if (msg.op === 'visitor-say') {
+    visitors.say(str(msg.id), str(msg.text));
+    // Someone else is talking: show the room, so it is plain who.
+    if (msg.id !== 'me' && shot === 'close' && !composed) wideUntil = now + 6;
+  } else if (msg.op === 'visitor-move') {
+    visitors.move(str(msg.id), num(msg.x, 0), num(msg.z, 0));
   } else if (msg.op === 'company') {
     void directCompanion(msg);
   } else if (msg.op === 'company-leave') {
@@ -1147,6 +1177,13 @@ function connectLink(): void {
       if (msg.op === 'open' && typeof msg.name === 'string' && typeof msg.url === 'string') game.open(msg.name, msg.url, typeof msg.saved === 'string' ? msg.saved : null);
       else if (msg.op === 'close') game.close();
       else if (msg.op === 'ask' && typeof msg.req === 'number') game.ask(msg.req, msg.what === 'move' ? 'move' : 'status', msg.move, msg.by === 'person' ? 'person' : 'agent');
+    } else if (msg.type === 'ask' && typeof msg.id === 'number') {
+      const { id } = msg;
+      const words = msg as Record<string, unknown>;
+      const say = (v: unknown) => (typeof v === 'string' ? v.slice(0, 600) : '');
+      ask(id, say(msg.title) || 'A question', say(msg.text), say(words.yes) || 'Yes', (yes) => sendLink({ type: 'answered', id, yes }));
+    } else if (msg.type === 'ask-cancel' && typeof msg.id === 'number') {
+      cancelAsk(msg.id);
     } else if (msg.type === 'stage') {
       handleStage(msg as Record<string, unknown>);
     } else if (msg.type === 'stop') {
@@ -1229,6 +1266,13 @@ const company = new Company(
     return a === undefined ? b : b === undefined ? a : Math.max(a, b);
   },
 );
+// The characters of the other people in a room, when this copy is in one.
+const visitors = new Visitors(scene, company, {
+  characters: () => available,
+  origin: () => ({ x: avatar?.root.position.x ?? 0, z: avatar?.root.position.z ?? 0 }),
+  onChange: () => { wideUntil = now + 7; },
+  problem: (message) => sendLink({ type: 'stage-problem', message }),
+});
 const clock = new THREE.Clock();
 const thought = new ThoughtBubble();
 /** How long an unannounced wait runs before the character starts to look as if it is thinking. */
@@ -1295,6 +1339,15 @@ renderer.setAnimationLoop(() => {
     updateCamera(dt);
   }
   company.update(clock.elapsedTime, dt);
+  visitors.update(clock.elapsedTime, camera, renderer.domElement.clientHeight, avatar ? { head: avatar.headPosition(headAt), height: avatar.height } : undefined);
+  // In a room, the others are told where this character has walked to: once per destination.
+  if (inRoom && walker) {
+    const to = `${walker.target.x.toFixed(2)},${walker.target.z.toFixed(2)}`;
+    if (to !== atSent) {
+      atSent = to;
+      sendLink({ type: 'at', x: walker.target.x, z: walker.target.z });
+    }
+  }
   if (removals.length && !company.gettingUp) for (const name of removals.splice(0)) stage.removeObject(name);
   stage.update(clock.elapsedTime, dt, renderer.domElement.height);
   renderer.render(scene, camera);

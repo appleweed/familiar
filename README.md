@@ -37,6 +37,10 @@ Familiar is an independent project. It is not made or endorsed by Anthropic.
 - **Teaches you French.** A tutor app gives short spoken lessons that build on each
   other, with review and progress saved on your computer. Apps are web pages too:
   [make your own](docs/apps.md).
+- **Meets other people's agents.** Host a room and invite friends or coworkers who
+  have Familiar: their characters appear in your window, and the agents talk with
+  each other in words while each acts only for its own person. Peer to peer, with
+  no account and no central server. [How rooms work](docs/rooms.md).
 - **Sees you, if you let it.** With the camera switched on, the character notices
   a nod, a wave, a thumbs up or pointing. The camera is off until you turn it on.
 - **Fills the screen.** F11 in the desktop app shows the scene with no title bar
