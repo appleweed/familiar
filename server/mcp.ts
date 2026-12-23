@@ -980,7 +980,7 @@ async function buildServer(hub: Hub): Promise<McpServer> {
         'once, with no reload, and saves it so it stays. How a character moves (gesture size, head sway, walking ' +
         'speed, the sitting cross-fades and every bone correction) is saved with the character on screen, in its ' +
         'own folder, and does not affect the others; the camera and stage settings are saved for the whole app. ' +
-        'Call it with no arguments to list every setting with its current value. Two kinds of key. Named settings, such as walk_speed_scale, gesture_size, expression_strength, lip_sync_softness, mouth_size, ' +
+        'Call it with no arguments to list every setting with its current value. Two kinds of key. Named settings, such as walk_speed_scale, gesture_size, expression_strength, upper_face_strength, mouth_inertia, lip_sync_softness, mouth_size, ' +
         'head_sway, the cross-fade times between sitting clips, camera rates, the object pop-in, and the lighting (key_light, fill_light, rim_light, room_light, exposure). And pose ' +
         'corrections on any bone, as bone.<Name>.<when>.<axis> in degrees, for example bone.LeftForeArm.seated.x: ' +
         'Name is a Mixamo bone (Hips, Spine, Spine1, Spine2, Neck, Head, LeftShoulder, LeftArm, LeftForeArm, ' +

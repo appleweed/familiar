@@ -17,6 +17,8 @@ export interface RigProfile {
   visemes: Record<Viseme, Weights>;
   /** Shapes that open wider with a louder voice (the role jawOpen plays on ARKit). */
   loudnessShapes: string[];
+  /** Shapes that close the lips (the role mouthPress, mouthRoll and mouthClose play on ARKit): the quickest to move, so "b", "m" and "f" land. */
+  closureShapes: string[];
   /** ARKit shape name -> the model's shapes. ARKit names with no entry are dropped. */
   arkit: Record<string, Weights>;
   /** Replaces the default (ARKit) preset for these expressions, in the model's own shapes. */
@@ -55,6 +57,7 @@ const FANTASY: RigProfile = {
     U: { Viseme_02: 0.6 },
   },
   loudnessShapes: ['Viseme_07', 'Viseme_01', 'Viseme_02', 'Jaw'],
+  closureShapes: ['Viseme_05', 'Viseme_04'],
   arkit: {
     eyeBlinkLeft: { Left_eye_clip: 1 },
     eyeBlinkRight: { Right_eye_clip: 1 },

@@ -1,7 +1,7 @@
 // Speaks text through the voice proxy and keeps a viseme timeline on the same
 // clock as the audio, so the mouth cannot drift from the sound.
 import type { RigProfile } from './rigs';
-import { pruneVisemes, sampleVisemes, textToVisemes, type VisemeEvent } from './visemes';
+import { MouthFollower, pruneVisemes, sampleVisemes, textToVisemes, type VisemeEvent } from './visemes';
 
 const SAMPLE_RATE = 24000; // must match OUTPUT_FORMAT in server/tts.ts
 
@@ -127,10 +127,16 @@ export class Speaker {
     const now = this.ctx.currentTime;
     pruneVisemes(this.events, now);
     const gain = this.jawGain();
+    const dt = now - this.mouthTime;
+    this.mouthTime = now;
+    const ahead = now + MouthFollower.LEAD;
     return this.rig
-      ? sampleVisemes(this.events, now, gain, this.rig.visemes, this.rig.loudnessShapes)
-      : sampleVisemes(this.events, now, gain);
+      ? this.mouth.step(sampleVisemes(this.events, ahead, gain, this.rig.visemes, this.rig.loudnessShapes), dt, this.rig.loudnessShapes, this.rig.closureShapes)
+      : this.mouth.step(sampleVisemes(this.events, ahead, gain), dt);
   }
+
+  private readonly mouth = new MouthFollower();
+  private mouthTime = 0;
 
   /** Loudness of the voice right now (RMS, roughly 0 to 0.3). Updated by mouthWeights(). */
   level = 0;

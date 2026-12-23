@@ -122,6 +122,18 @@ export function textToVisemes(chars: string[], starts: number[], durs: number[])
 const ATTACK = 0.07;
 const RELEASE = 0.09;
 
+/**
+ * Sounds are not all made at one speed. Lips snap shut for "p" and pop open again; a vowel is
+ * eased into and held, and rounding the lips takes longest. [attack, release] as multiples of the
+ * usual times.
+ */
+const PACE: Record<Viseme, readonly [number, number]> = {
+  PP: [0.7, 0.75], FF: [0.8, 0.85],
+  TH: [0.9, 1], DD: [0.85, 0.9], kk: [0.9, 1], SS: [0.9, 1], nn: [0.9, 1],
+  CH: [1.1, 1.2], RR: [1.15, 1.25],
+  aa: [1.25, 1.5], E: [1.1, 1.3], I: [1.1, 1.3], O: [1.3, 1.5], U: [1.3, 1.45],
+};
+
 const smooth = (x: number): number => {
   const t = Math.min(1, Math.max(0, x));
   return t * t * (3 - 2 * t);
@@ -144,9 +156,11 @@ export function sampleVisemes(
 ): Map<string, number> {
   const out = new Map<string, number>();
   let total = 0;
-  const soft = Math.max(0.3, T.lip_sync_softness), attack = ATTACK * soft, release = RELEASE * soft;
+  const soft = Math.max(0.3, T.lip_sync_softness), base = ATTACK * soft, tail = RELEASE * soft;
 
   for (const ev of events) {
+    const pace = PACE[ev.viseme];
+    const attack = base * pace[0], release = tail * pace[1];
     if (t < ev.start - attack || t > ev.end + release) continue;
     const w = smooth((t - (ev.start - attack)) / attack) * (1 - smooth((t - ev.end) / release));
     if (w <= 0) continue;
@@ -161,6 +175,50 @@ export function sampleVisemes(
     out.set(name, value * norm * T.mouth_size * (gainShapes.includes(name) ? jawGain : 1));
   }
   return out;
+}
+
+/**
+ * Gives the mouth weight. The shapes sampleVisemes() asks for are targets; each shape follows its
+ * target as a mass on a spring does, so it starts slowly, moves, and settles. The parts differ:
+ * the jaw is heavy and trails a little, the lips are light, and a closure (lips pressed or rolled
+ * in) is quickest of all, or "b" and "m" would never quite shut. T.mouth_inertia scales how heavy
+ * everything is; 0 turns this off and the shapes go straight to their targets.
+ */
+export class MouthFollower {
+  /** How far ahead of the sound the targets are read, to make up for the trailing. */
+  static readonly LEAD = 0.03;
+  private readonly state = new Map<string, { x: number; v: number }>();
+  private readonly out = new Map<string, number>();
+
+  /**
+   * @param heavy the shapes that move with the jaw (the ones a louder voice opens wider)
+   * @param quick the shapes that close the lips, on a rig whose shapes are not ARKit's
+   */
+  step(target: Map<string, number>, dt: number, heavy: readonly string[] = ['jawOpen'], quick: readonly string[] = []): Map<string, number> {
+    const inertia = T.mouth_inertia;
+    if (inertia <= 0.01 || dt <= 0) {
+      this.state.clear();
+      return target;
+    }
+    const h = Math.min(dt, 0.05);
+    for (const name of target.keys()) if (!this.state.has(name)) this.state.set(name, { x: 0, v: 0 });
+    this.out.clear();
+    for (const [name, s] of this.state) {
+      const want = target.get(name) ?? 0;
+      const jaw = heavy.includes(name) || name.startsWith('jaw');
+      const shut = quick.includes(name) || /^mouth(Press|Roll|Close)/.test(name);
+      // Natural rates, per second: higher follows faster. The jaw is let swing a touch past and settle.
+      const w = (jaw ? 48 : shut ? 120 : 80) / inertia;
+      const damp = jaw ? 0.85 : 1;
+      const f = 1 + 2 * h * damp * w, hww = h * w * w, det = 1 / (f + h * hww);
+      const x = (f * s.x + h * s.v + h * hww * want) * det;
+      s.v = (s.v + hww * (want - s.x)) * det;
+      s.x = x;
+      if (want === 0 && Math.abs(x) < 0.002 && Math.abs(s.v) < 0.02) this.state.delete(name);
+      else this.out.set(name, Math.max(0, x));
+    }
+    return this.out;
+  }
 }
 
 /** Drops events that ended well before `t`, so long sessions stay cheap to sample. */

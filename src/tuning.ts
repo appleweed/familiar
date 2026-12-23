@@ -22,10 +22,14 @@ export const TUNING_DEFAULTS = {
   head_motion_softness: 1,
   /** Multiplies how strongly the face takes an expression (a smile, a frown). Faces differ: one that rests in a pout needs more to smile. */
   expression_strength: 1,
+  /** Multiplies how far the brows move, the eyes widen and narrow, and the cheeks lift under them, in expressions and in idle life. Blinks and gaze are not changed. A face with small or narrow eyes needs more than one with large eyes for the same look. */
+  upper_face_strength: 1,
   /** Multiplies how long the mouth takes to glide into and out of each speech shape. Above 1 is softer; a realistic face needs more than a cartoon one. */
   lip_sync_softness: 1,
   /** Multiplies how far the mouth moves for speech. */
   mouth_size: 1,
+  /** How much weight the mouth has while talking. At 1 the jaw trails a little and settles, the lips are lighter and a closure is quick; above 1 all of it is heavier and slower. 0 turns it off: every shape goes straight to where speech puts it. */
+  mouth_inertia: 1,
   /** Seconds to cross-fade from the end of sitting down into the seated idle. */
   sit_to_idle_fade_seconds: 0.45,
   /** Seconds to cross-fade from the seated idle into standing up. */
@@ -68,8 +72,10 @@ export const CHARACTER_KEYS: ReadonlySet<string> = new Set<TuningKey>([
   'stress_nod_softness',
   'head_motion_softness',
   'expression_strength',
+  'upper_face_strength',
   'lip_sync_softness',
   'mouth_size',
+  'mouth_inertia',
   'sit_to_idle_fade_seconds',
   'idle_to_stand_fade_seconds',
   'stand_to_walk_fade_seconds',

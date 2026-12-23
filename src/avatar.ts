@@ -624,18 +624,27 @@ export class Avatar {
   }
 
   private readonly combined = new Map<string, number>();
+  /** Shapes that upper_face_strength multiplies, by ARKit name. Blinks and gaze are left out: a lid has to close exactly, and an eye has to point where it looks. */
+  private static readonly UPPER_FACE = /^(brow|eyeWide|eyeSquint|cheekSquint)/;
+  private readonly boosted = new Set<string>();
 
   private applyLayers(_dt: number): void {
     this.combined.clear();
-    const add = (name: string, value: number) => this.combined.set(name, (this.combined.get(name) ?? 0) + value);
+    this.boosted.clear();
+    const upper = Math.max(0, T.upper_face_strength);
+    const add = (name: string, value: number, strong: boolean) => {
+      this.combined.set(name, (this.combined.get(name) ?? 0) + (strong ? value * upper : value));
+      if (strong) this.boosted.add(name);
+    };
     const arkit = this.rig?.arkit;
     for (const layer of this.layers.values()) {
       for (const [name, value] of layer) {
         if (value === 0) continue;
         // On a profiled rig, ARKit names are translated; the model's own names pass through.
         const mapped = arkit && !this.targets.has(name) ? arkit[name] : undefined;
-        if (mapped) for (const shape in mapped) add(shape, mapped[shape] * value);
-        else add(name, value);
+        const strong = upper !== 1 && Avatar.UPPER_FACE.test(name);
+        if (mapped) for (const shape in mapped) add(shape, mapped[shape] * value, strong);
+        else add(name, value, strong);
       }
     }
     // Zero anything driven last frame but not this one.
@@ -644,7 +653,8 @@ export class Avatar {
     }
     this.written.clear();
     for (const [name, value] of this.combined) {
-      this.write(name, Math.min(1, Math.max(0, value)));
+      // A strengthened shape may pass its full value, but no further than the setting asks.
+      this.write(name, Math.min(this.boosted.has(name) ? Math.max(1, upper) : 1, Math.max(0, value)));
       this.written.add(name);
     }
   }
