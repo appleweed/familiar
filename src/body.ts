@@ -1,10 +1,15 @@
 // Procedural body language for a full-body character: breathing, a slow weight
-// shift, and arm gestures that follow the voice. No animation clips involved.
+// shift, and arm gestures timed to the words. No animation clips involved.
+//
+// A gesture has the parts a person's has: the hand sets off before the stressed word, arrives on
+// it, and is held; the next gesture starts from there, and the hands come down only when the
+// talk gives them time to.
 //
 // All rotations are expressed about world axes (x right, y up, z toward the
 // camera) and converted per bone, so they work whatever the rig's bone axes are.
 import * as THREE from 'three';
 import type { Gesture } from './gestures';
+import type { Cue } from './prosody';
 import { T } from './tuning';
 
 interface Joint {
@@ -137,6 +142,270 @@ const Z = new THREE.Vector3(0, 0, 1);
 
 const ease = (dt: number, rate: number) => 1 - Math.exp(-dt * rate);
 
+/** A smooth wander between -1 and 1 that never repeats, for motion that should not tick like a clock. */
+const wander = (x: number, seed: number): number => {
+  const at = (n: number) => {
+    const v = Math.sin(n * 127.1 + seed * 311.7) * 43758.5453;
+    return v - Math.floor(v);
+  };
+  const i = Math.floor(x);
+  const f = x - i;
+  const u = f * f * f * (f * (f * 6 - 15) + 10);
+  const a = at(i);
+  return (a + (at(i + 1) - a) * u) * 2 - 1;
+};
+
+const LEGS = {
+  hips: /^(mixamorig:?)?hips$|^pelvis$/i,
+  upL: /^(mixamorig:?)?leftupleg$|^thigh_l$/i,
+  upR: /^(mixamorig:?)?rightupleg$|^thigh_r$/i,
+  shinL: /^(mixamorig:?)?leftleg$|^calf_l$/i,
+  shinR: /^(mixamorig:?)?rightleg$|^calf_r$/i,
+  footL: /^(mixamorig:?)?leftfoot$|^foot_l$/i,
+  footR: /^(mixamorig:?)?rightfoot$|^foot_r$/i,
+} as const;
+
+/**
+ * The standing lower body. The pelvis is moved and turned, and each leg is then bent so that its foot stays where it
+ * stood: the way a person shifts their weight. Without this the legs are a post and only the top half is alive.
+ */
+class Stance {
+  readonly bones: THREE.Object3D[];
+  /** Half the distance between the hip joints, and the length of a leg, in metres. */
+  readonly halfWidth: number;
+  readonly leg: number;
+  private readonly hips: Joint;
+  private readonly restAt: THREE.Vector3;
+  /** Turns a distance in the character's space into the space the hips bone is placed in. */
+  private readonly toLocal = new THREE.Matrix3();
+  private readonly legs: Array<{
+    up: Joint;
+    shin: Joint;
+    foot: Joint;
+    /** Hip joint and ankle at rest, from the hips bone. */
+    hip: THREE.Vector3;
+    ankle: THREE.Vector3;
+    thigh: number;
+    calf: number;
+    thighWay: THREE.Vector3;
+    calfWay: THREE.Vector3;
+  }> = [];
+  private readonly r = new THREE.Quaternion();
+  private readonly rInv = new THREE.Quaternion();
+  private readonly q1 = new THREE.Quaternion();
+  private readonly q2 = new THREE.Quaternion();
+  private readonly q = new THREE.Quaternion();
+  private readonly move = new THREE.Vector3();
+  private readonly h = new THREE.Vector3();
+  private readonly v = new THREE.Vector3();
+  private readonly n = new THREE.Vector3();
+  private readonly u1 = new THREE.Vector3();
+  private readonly u2 = new THREE.Vector3();
+
+  static find(root: THREE.Object3D): Stance | undefined {
+    const bone = (pattern: RegExp) => {
+      let found: THREE.Object3D | undefined;
+      root.traverse((obj) => {
+        if (!found && (obj as THREE.Bone).isBone && pattern.test(obj.name)) found = obj;
+      });
+      return found?.parent ? found : undefined;
+    };
+    const b = { hips: bone(LEGS.hips), upL: bone(LEGS.upL), upR: bone(LEGS.upR), shinL: bone(LEGS.shinL), shinR: bone(LEGS.shinR), footL: bone(LEGS.footL), footR: bone(LEGS.footR) };
+    if (!b.hips || !b.upL || !b.upR || !b.shinL || !b.shinR || !b.footL || !b.footR) return undefined;
+    const stance = new Stance(b.hips, [
+      [b.upL, b.shinL, b.footL],
+      [b.upR, b.shinR, b.footR],
+    ]);
+    return stance.leg > 0.05 && Number.isFinite(stance.leg) ? stance : undefined;
+  }
+
+  private constructor(hips: THREE.Object3D, legs: THREE.Object3D[][]) {
+    const joint = (bone: THREE.Object3D): Joint => {
+      const parentWorld = bone.parent!.getWorldQuaternion(new THREE.Quaternion());
+      return { bone, rest: bone.quaternion.clone(), parentWorld, parentWorldInv: parentWorld.clone().invert() };
+    };
+    const at = (b: THREE.Object3D) => b.getWorldPosition(new THREE.Vector3());
+    this.hips = joint(hips);
+    this.restAt = hips.position.clone();
+    this.toLocal.setFromMatrix4(hips.parent!.matrixWorld).invert();
+    const origin = at(hips);
+    for (const [up, shin, foot] of legs) {
+      const thigh = at(shin).sub(at(up));
+      const calf = at(foot).sub(at(shin));
+      this.legs.push({
+        up: joint(up),
+        shin: joint(shin),
+        foot: joint(foot),
+        hip: at(up).sub(origin),
+        ankle: at(foot).sub(origin),
+        thigh: thigh.length(),
+        calf: calf.length(),
+        thighWay: thigh.clone().normalize(),
+        calfWay: calf.clone().normalize(),
+      });
+    }
+    this.halfWidth = Math.abs(this.legs[0].hip.x - this.legs[1].hip.x) / 2;
+    this.leg = this.legs[0].thigh + this.legs[0].calf;
+    this.bones = [hips, ...legs.flat()];
+  }
+
+  /** Moves the pelvis by x, y, z metres from where it rests, turns it by `yaw` and tips it by `tilt`, and keeps the feet where they were. */
+  apply(x: number, y: number, z: number, yaw: number, tilt: number): void {
+    this.r.setFromAxisAngle(Z, tilt).multiply(this.q.setFromAxisAngle(Y, yaw));
+    this.rInv.copy(this.r).invert();
+    this.move.set(x, y, z);
+    this.hips.bone.quaternion.copy(this.hips.parentWorldInv).multiply(this.r).multiply(this.hips.parentWorld).multiply(this.hips.rest);
+    this.hips.bone.position.copy(this.v.copy(this.move).applyMatrix3(this.toLocal)).add(this.restAt);
+    for (const leg of this.legs) {
+      // Where the hip joint is now, and from it the way to the ankle. A leg cannot be longer than it is.
+      this.h.copy(leg.hip).applyQuaternion(this.r).add(this.move);
+      this.v.copy(leg.ankle).sub(this.h);
+      const reach = Math.min(this.v.length(), (leg.thigh + leg.calf) * 0.99995);
+      this.v.normalize();
+      const cos = THREE.MathUtils.clamp((leg.thigh * leg.thigh + reach * reach - leg.calf * leg.calf) / (2 * leg.thigh * reach), -1, 1);
+      // The knee goes forward.
+      this.n.copy(Z).addScaledVector(this.v, -this.v.z).normalize();
+      this.u1.copy(this.v).multiplyScalar(cos).addScaledVector(this.n, Math.sqrt(1 - cos * cos));
+      this.u2.copy(this.v).multiplyScalar(reach).addScaledVector(this.u1, -leg.thigh).normalize();
+      this.q1.setFromUnitVectors(leg.thighWay, this.u1);
+      this.q2.setFromUnitVectors(leg.calfWay, this.u2);
+      // Each bone's turn is given in the world; its parent has turned too, so that is taken off first.
+      this.q.copy(this.rInv).multiply(this.q1);
+      leg.up.bone.quaternion.copy(leg.up.parentWorldInv).multiply(this.q).multiply(leg.up.parentWorld).multiply(leg.up.rest);
+      this.q.copy(this.q1).invert().multiply(this.q2);
+      leg.shin.bone.quaternion.copy(leg.shin.parentWorldInv).multiply(this.q).multiply(leg.shin.parentWorld).multiply(leg.shin.rest);
+      // The foot stays flat on the floor.
+      this.q.copy(this.q2).invert();
+      leg.foot.bone.quaternion.copy(leg.foot.parentWorldInv).multiply(this.q).multiply(leg.foot.parentWorld).multiply(leg.foot.rest);
+    }
+  }
+}
+
+/**
+ * One angle, moved the way a limb moves: from wherever it is, at whatever speed it has, to a new
+ * value in a set time, starting gently, fastest in the middle and arriving gently (the path with
+ * the least jerk). A move can be asked for ahead of time, and a new one takes over from a move
+ * still under way without a corner.
+ */
+class Glide {
+  x: number;
+  v = 0;
+  a = 0;
+  /** Where the last move asked for ends. */
+  to: number;
+  private readonly c = [0, 0, 0, 0, 0, 0];
+  private from = 0;
+  private dur = 0;
+  private last = 0;
+  private readonly queue: Array<{ to: number; start: number; dur: number }> = [];
+
+  constructor(x = 0) {
+    this.x = this.to = this.c[0] = x;
+  }
+
+  /** Move to `to`, setting off at `start` and taking `dur` seconds. `after` adds it behind moves already asked for. */
+  go(to: number, start: number, dur: number, after = false): void {
+    if (!after) this.queue.length = 0;
+    this.queue.push({ to, start, dur: Math.max(0.05, dur) });
+    this.to = to;
+  }
+
+  tick(time: number): void {
+    while (this.queue.length && time >= this.queue[0].start) {
+      const q = this.queue.shift()!;
+      // A move asked for late sets off from now, not from a moment already shown.
+      const start = Math.max(q.start, this.last);
+      this.read(start);
+      const d = q.dur;
+      const dx = q.to - this.x;
+      const c = this.c;
+      c[0] = this.x;
+      c[1] = this.v;
+      c[2] = this.a / 2;
+      c[3] = (20 * dx - 12 * this.v * d - 3 * this.a * d * d) / (2 * d ** 3);
+      c[4] = (-30 * dx + 16 * this.v * d + 3 * this.a * d * d) / (2 * d ** 4);
+      c[5] = (12 * dx - 6 * this.v * d - this.a * d * d) / (2 * d ** 5);
+      this.from = start;
+      this.dur = d;
+      this.end = q.to;
+    }
+    this.read(time);
+    this.last = time;
+  }
+  private end = 0;
+
+  private read(time: number): void {
+    const u = time - this.from;
+    if (u >= this.dur) {
+      this.x = this.dur > 0 ? this.end : this.x;
+      this.v = this.a = 0;
+      return;
+    }
+    const c = this.c;
+    this.x = c[0] + u * (c[1] + u * (c[2] + u * (c[3] + u * (c[4] + u * c[5]))));
+    this.v = c[1] + u * (2 * c[2] + u * (3 * c[3] + u * (4 * c[4] + u * 5 * c[5])));
+    this.a = 2 * c[2] + u * (6 * c[3] + u * (12 * c[4] + u * 20 * c[5]));
+  }
+}
+
+/**
+ * An arm does not move as one piece. The upper arm sets off first, the forearm a moment later and
+ * the wrist last, each this fraction of the move behind the one before, so the hand is the last to arrive.
+ */
+const LAG = 0.1;
+/** The most the elbow bends for a gesture, in radians beyond its small resting bend. */
+const MAX_ELBOW = 2.3;
+/** Which part each of an arm shape's six angles belongs to: 0 upper arm, 1 forearm, 2 wrist. */
+const PART = [0, 0, 1, 1, 2, 2];
+/** Shapes that put the hand at the face or on the chest: no accent is struck with these. */
+const AT_BODY: ReadonlySet<string> = new Set(['chin', 'clasp', 'heart', 'chest', 'hello', 'type']);
+
+/** Everything one arm is doing. */
+class Arm {
+  /** The arm shape's six angles as they are now: the shape times how far the arm is raised. */
+  readonly a = [0, 1, 2, 3, 4, 5].map(() => new Glide());
+  /** How far the arm is raised, 0 (hanging) to 1. */
+  readonly g = new Glide();
+  /** A small down-stroke of the forearm on a stressed word, on top of the shape. */
+  readonly beat = new Glide();
+  form: ArmForm = 'rest';
+  shape: HandShape = 'relaxed';
+  /** The hand shape to take once the wrist sets off. */
+  shapeNext: HandShape = 'relaxed';
+  shapeAt = 0;
+  readonly curl: number[] = [...HAND_SHAPES.relaxed];
+  readonly curlSpeed = [0, 0, 0, 0];
+  /** How far the forearm is swung away right now to keep the hand clear of the head, in radians. */
+  clear = 0;
+  /** The hand hangs from the wrist: it is left behind as the arm sets off and swings on a little as the arm stops. */
+  sway = 0;
+  swaySpeed = 0;
+  constructor(readonly left: boolean) {}
+
+  tick(time: number, step: number): void {
+    for (const glide of this.a) glide.tick(time);
+    this.g.tick(time);
+    this.beat.tick(time);
+    if (time >= this.shapeAt) this.shape = this.shapeNext;
+    // The forearm speeding up or slowing down is what swings the hand.
+    const push = this.a[0].a + this.a[2].a - 0.5 * this.beat.a;
+    const w = 13;
+    this.swaySpeed += (-w * w * this.sway - 2 * 0.5 * w * this.swaySpeed + 0.9 * push) * step;
+    this.sway = THREE.MathUtils.clamp(this.sway + this.swaySpeed * step, -0.4, 0.4);
+    // Fingers follow their shape as light things do: a soft start and a soft landing.
+    const f = 16;
+    for (let i = 0; i < 4; i++) {
+      const want = HAND_SHAPES[this.shape][i] + (this.shape === 'relaxed' ? T.relaxed_finger_curl : 0);
+      const k = 1 + 2 * step * f;
+      const hww = step * f * f;
+      const det = 1 / (k + step * hww);
+      const x = (k * this.curl[i] + step * this.curlSpeed[i] + step * hww * want) * det;
+      this.curlSpeed[i] = (this.curlSpeed[i] + hww * (want - this.curl[i])) * det;
+      this.curl[i] = x;
+    }
+  }
+}
+
 export class Body {
   /** The pose tables, reachable from the console for adjusting by eye. */
   readonly tables = { forms: ARM_FORMS, acts: ACTS };
@@ -144,35 +413,41 @@ export class Body {
   private readonly turn = new THREE.Quaternion();
   private readonly step = new THREE.Quaternion();
 
-  // One gesture level per arm, 0 (hanging) to 1 (raised). Each follows its target on a spring,
-  // so an arm arrives a little past its pose and settles, instead of gliding to a stop.
-  private gestureL = 0;
-  private gestureR = 0;
-  private speedL = 0;
-  private speedR = 0;
-  private targetL = 0;
-  private targetR = 0;
+  private readonly L = new Arm(true);
+  private readonly R = new Arm(false);
+  /** The legs and pelvis, when the character has them. */
+  private stance?: Stance;
+  /** Which foot the weight is on: -1 the character's right, 1 its left. */
+  private readonly weight = new Glide(0);
+  private nextShift = 3 + Math.random() * 5;
+  private lastShift = 0;
+  private breathAt = 0;
   private wasStressed = false;
-  private formNameL: ArmForm = 'rest';
-  private formNameR: ArmForm = 'rest';
-  private readonly formL: number[] = [...ARM_FORMS.rest];
-  private readonly formR: number[] = [...ARM_FORMS.rest];
 
   private readonly fingers: Array<{ left: boolean; finger: number; joint: Joint; axis: THREE.Vector3 }> = [];
-  private shapeL: HandShape = 'relaxed';
-  private shapeR: HandShape = 'relaxed';
   /** The head as a ball, for keeping the hands out of it: its bone, the ball's height above the bone and its radius. */
   private headBone?: THREE.Object3D;
   private headRise = 0;
   private headRadius = 0;
-  /** How far each forearm is swung away right now to keep its hand clear of the head, in radians. */
-  private clearL = 0;
-  private clearR = 0;
   private readonly headAt = new THREE.Vector3();
   private readonly handAt = new THREE.Vector3();
-  private readonly curlL = [...HAND_SHAPES.relaxed];
-  private readonly curlR = [...HAND_SHAPES.relaxed];
+  /** The hand stays in its pose at least until then. */
   private holdUntil = 0;
+  /** When the hand of the gesture under way arrives, or arrived. */
+  private landAt = -10;
+  /** No new gesture lands before then: gestures need room between them. */
+  private freeAt = 0;
+  private beatFree = 0;
+  /** Nothing is held up that still has to be let down. */
+  private relaxed = true;
+  private mode: 'down' | 'type' | 'talk' | 'act' = 'down';
+  /** The arm that leads. People keep to a side for a while; it changes now and then, not at every gesture. */
+  private leadLeft = Math.random() < 0.5;
+  /** The stressed words coming up, and the time on their clock now. */
+  private cues: readonly Cue[] = [];
+  private cueClock = 0;
+  /** The gesture chosen for a stressed word that is on its way, until it is time to set off. */
+  private pending: { cue: Cue; name: ActName; size: number; left: boolean; need: number } | undefined;
 
   // The gesture being acted, and how the rest of the body joins in.
   private mood: Mood = 'neutral';
@@ -180,17 +455,22 @@ export class Body {
   private requested: { name: ActName; seconds: number } | undefined;
   /** A requested gesture is held until then, talking or not. */
   private actUntil = 0;
-  /** The arm that follows starts a beat after the one that leads. */
-  private followAt = 0;
-  private followTarget = 0;
-  private followLeft = false;
   private waving = 0;
+  private wavingNow = 0;
   private waveLeft = true;
-  private readonly accent = { shoulders: 0, lean: 0, tilt: 0, chin: 0 };
-  private readonly accentTarget = { shoulders: 0, lean: 0, tilt: 0, chin: 0 };
+  private readonly accent = { shoulders: new Glide(), lean: new Glide(), tilt: new Glide(), chin: new Glide() };
   private thinking = false;
   private thinkingSince = 0;
   private nextPonder = 0;
+
+  /**
+   * The stressed words coming up in what is being said, so a hand can set off early and arrive on the word.
+   * @param clock the time now on the clock the cues are timed on
+   */
+  setCues(cues: readonly Cue[], clock: number): void {
+    this.cues = cues;
+    this.cueClock = clock;
+  }
 
   /** Sets the feeling behind the words, which decides what kind of gestures come with them. */
   setMood(mood: Mood): void {
@@ -284,7 +564,7 @@ export class Body {
   private clearOfHead(left: boolean, now: number, dt: number): number {
     if (!this.headBone) return 0;
     // A hand that is meant to be at the face (a finger at the cheek, fists under the chin) is left where it is put.
-    const form = left ? this.formNameL : this.formNameR;
+    const form = (left ? this.L : this.R).form;
     if (form === 'chin' || form === 'clasp') return now - now * Math.min(1, 1.2 * dt);
     this.headBone.getWorldPosition(this.headAt);
     this.headAt.y += this.headRise;
@@ -323,10 +603,10 @@ export class Body {
 
   /** How far the gesture tips the head sideways and lifts the chin, for whoever poses the head. */
   get headTilt(): number {
-    return this.accent.tilt;
+    return this.accent.tilt.x;
   }
   get headPitch(): number {
-    return this.accent.chin;
+    return this.accent.chin.x;
   }
 
   /**
@@ -335,42 +615,174 @@ export class Body {
    */
   get handAtFace(): number {
     const near = (form: ArmForm, amount: number) => (form === 'chin' || form === 'clasp' ? Math.min(1, amount / 0.55) : 0);
-    return near(this.formNameL, this.gestureL) - near(this.formNameR, this.gestureR);
+    return near(this.L.form, this.L.g.x) - near(this.R.form, this.R.g.x);
   }
 
-  private begin(name: ActName, size: number, time: number, hold: number): void {
+  /** How long an arm takes to reach a pose from where it is: a longer way takes longer, though not in proportion. */
+  private span(arm: Arm, form: ArmForm, level: number): number {
+    let far = 0;
+    for (let i = 0; i < 6; i++) far = Math.max(far, Math.abs(ARM_FORMS[form][i] * level - arm.a[i].x));
+    return THREE.MathUtils.clamp(0.28 + 0.2 * far, 0.3, 0.7);
+  }
+
+  /** Sends an arm to a pose: the upper arm first, then the forearm, then the wrist. The hand arrives `dur * (1 + 2 * LAG)` after `start`. */
+  private aim(arm: Arm, form: ArmForm, level: number, shape: HandShape, start: number, dur: number, vary = false): void {
+    arm.form = form;
+    arm.g.go(level, start, dur);
+    // No two gestures put the arm in quite the same place: the elbow a little nearer the body or further, the forearm a
+    // little more or less across. Not for a hand placed on the body, which has to arrive where it is put.
+    const loose = vary && !AT_BODY.has(form) ? level : 0;
+    // The shoulder lifting carries the whole arm outward with it. Most of that is taken back out of the upper arm, or
+    // every raised arm holds its elbow well away from the body, which is not how people hold their arms to talk.
+    const tuck = loose * (Math.random() * 0.16 - 0.1) - 0.16 * level * (AT_BODY.has(form) ? 0.3 : 1);
+    const across = loose * (Math.random() * 0.2 - 0.1);
+    for (let i = 0; i < 6; i++) {
+      let to = ARM_FORMS[form][i] * level;
+      if (i === 1) to += tuck;
+      // An elbow closes only so far: past this the forearm is driven into the upper arm.
+      if (i === 2) to = Math.min(to * (loose ? 0.94 + Math.random() * 0.12 : 1), MAX_ELBOW);
+      if (i === 3) to += across;
+      arm.a[i].go(to, start + PART[i] * LAG * dur, dur);
+    }
+    arm.shapeNext = shape;
+    arm.shapeAt = start + 2 * LAG * dur;
+  }
+
+  /** The stroke: the forearm lifts a touch, comes down on the word, and returns. */
+  private strike(arm: Arm, at: number, amount: number): void {
+    if (AT_BODY.has(arm.form) || arm.g.to < 0.3) return;
+    // Small and unhurried: a quick one on every stressed word reads as a twitch.
+    const down = 0.085 * amount;
+    arm.beat.go(-0.4 * down, at - 0.44, 0.22);
+    arm.beat.go(down, at - 0.22, 0.22, true);
+    arm.beat.go(0, at, 0.5, true);
+  }
+
+  /** Lets the rest of the body go back to neutral. */
+  private settle(time: number, seconds: number): void {
+    for (const key of ['shoulders', 'lean', 'tilt', 'chin'] as const) this.accent[key].go(0, time, seconds);
+    this.waving = 0;
+  }
+
+  /** Both arms to one pose, each taking the time its own way needs. */
+  private both(form: ArmForm, level: number, time: number, slow: number): void {
+    for (const arm of [this.L, this.R]) this.aim(arm, form, level, 'relaxed', time, this.span(arm, form, level) * slow);
+  }
+
+  /**
+   * Starts a gesture.
+   * @param landAt when the hand should arrive (the stressed word); left out, it sets off now
+   * @returns when the hand does arrive
+   */
+  private begin(name: ActName, size: number, time: number, hold: number, landAt?: number, left = this.leadLeft): number {
     const act: Act = ACTS[name];
     this.lastAct = name;
-    // Which arm leads is a coin toss, so the same gesture does not always come from one side.
-    const left = Math.random() < 0.5;
-    const lead = size;
+    this.leadLeft = left;
+    const lead = left ? this.L : this.R;
+    const other = left ? this.R : this.L;
     const follow = act.both ? size * (0.88 + Math.random() * 0.12) : act.other ? size * 0.9 : size * 0.16;
     const otherForm: ArmForm = act.both ? act.lead : (act.other ?? 'rest');
     const otherShape: HandShape = act.both ? act.hand : (act.otherHand ?? 'relaxed');
-    if (left) {
-      this.formNameL = act.lead;
-      this.formNameR = otherForm;
-      this.shapeL = act.hand;
-      this.shapeR = otherShape;
-      this.targetL = lead;
-    } else {
-      this.formNameR = act.lead;
-      this.formNameL = otherForm;
-      this.shapeR = act.hand;
-      this.shapeL = otherShape;
-      this.targetR = lead;
+    const whole = 1 + 2 * LAG;
+    let dur = this.span(lead, act.lead, size);
+    let land = landAt ?? time + dur * whole;
+    if (land - time < dur * whole) {
+      // Not enough warning (the first word of a line): a quicker move, and as little late as can be.
+      dur = Math.max(0.2, (land - time) / whole);
+      land = time + dur * whole;
     }
-    this.followLeft = !left;
-    this.followTarget = follow;
-    this.followAt = time + 0.07 + Math.random() * 0.06;
+    const start = land - dur * whole;
+    this.aim(lead, act.lead, size, act.hand, start, dur, true);
+    // The other arm comes along a moment behind, never in step.
+    this.aim(other, otherForm, follow, otherShape, start + 0.04 + Math.random() * 0.06, Math.max(dur, 0.8 * this.span(other, otherForm, follow)), true);
+    // The body joins in first: shoulders, spine and head are under way before the hand is.
     const side = left ? 1 : -1;
-    this.accentTarget.shoulders = (act.shoulders ?? 0) * size;
-    this.accentTarget.lean = (act.lean ?? 0) * size;
-    this.accentTarget.tilt = (act.tilt ?? 0) * size * side;
-    this.accentTarget.chin = (act.chin ?? 0) * size;
+    this.accent.shoulders.go((act.shoulders ?? 0) * size, start, dur);
+    this.accent.lean.go((act.lean ?? 0) * size, start, dur);
+    this.accent.tilt.go((act.tilt ?? 0) * size * side, start, dur);
+    this.accent.chin.go((act.chin ?? 0) * size, start, dur);
     this.waving = act.wave ? 1 : 0;
     this.waveLeft = left;
-    this.holdUntil = time + hold;
+    this.strike(lead, land, 0.5 * size);
+    if (act.both) this.strike(other, land + 0.03, 0.4 * size);
+    this.landAt = land;
+    this.holdUntil = land + hold;
+    this.relaxed = false;
+    return land;
+  }
+
+  /** A stressed word worth a gesture is coming within this long: the hands stay up for it. */
+  private moreComing(time: number, within: number): boolean {
+    const off = time - this.cueClock;
+    return this.cues.some((cue) => !cue.done && cue.weight >= 0.45 && cue.at + off > time && cue.at + off < time + within);
+  }
+
+  private choose(): ActName {
+    const words = VOCABULARY[this.mood];
+    let name = words[Math.floor(Math.random() * words.length)];
+    // The same gesture twice running reads as a tic.
+    if (name === this.lastAct) name = words[Math.floor(Math.random() * words.length)];
+    return name;
+  }
+
+  /**
+   * Decides what the hands do with the words. Where the stressed words are known ahead, a gesture is
+   * chosen for the ones that matter and set off early enough to arrive on the word; smaller stresses
+   * in between get a beat of the hand that is already up. Without that knowledge, a gesture starts
+   * when the voice is heard to stress something.
+   */
+  private plan(time: number, talking: boolean, acting: boolean, emphasis: number): void {
+    const stressed = emphasis > 0.32;
+    const heard = stressed && !this.wasStressed;
+    this.wasStressed = stressed;
+    if (this.pending && (acting || !this.cues.includes(this.pending.cue))) this.pending = undefined;
+    if (acting) return;
+    if (this.cues.length === 0) {
+      if (talking && heard && time >= this.freeAt) {
+        const size = Math.min(1.4, (0.75 + Math.random() * 0.35) * T.gesture_size);
+        const land = this.begin(this.choose(), size, time, 0.55 + Math.random() * 0.7);
+        this.freeAt = land + 0.55 + Math.random() * 0.7;
+      }
+      return;
+    }
+    const off = time - this.cueClock;
+    for (const cue of this.cues) {
+      if (cue.done) continue;
+      const at = cue.at + off;
+      if (at < time - 0.05) {
+        cue.done = true;
+        continue;
+      }
+      if (at - time > 0.95) break;
+      if (!this.pending && cue.weight >= 0.45 && at >= this.freeAt) {
+        // People keep to a hand for a stretch of talk.
+        const left = Math.random() < 0.25 ? !this.leadLeft : this.leadLeft;
+        const name = this.choose();
+        const size = Math.min(1.25, (0.75 + 0.3 * cue.weight) * (0.94 + Math.random() * 0.12) * T.gesture_size);
+        const need = this.span(left ? this.L : this.R, ACTS[name].lead, size) * (1 + 2 * LAG);
+        this.pending = { cue, name, size, left, need };
+      }
+      if (this.pending?.cue === cue) {
+        if (at - time <= this.pending.need + 0.02) {
+          const { name, size, left } = this.pending;
+          this.pending = undefined;
+          cue.done = true;
+          const land = this.begin(name, size, time, 0.5 + Math.random() * 0.5, at, left);
+          this.freeAt = land + 0.9 + Math.random() * 0.9;
+        }
+        continue;
+      }
+      if (at - time <= 0.45) {
+        cue.done = true;
+        // A smaller stress while a hand is up and still: it marks the word with a beat.
+        if (cue.weight >= 0.3 && at >= this.beatFree && at >= this.landAt + 0.5) {
+          const amount = (0.5 + 0.6 * cue.weight) * Math.min(1.3, T.gesture_size);
+          this.strike(this.leadLeft ? this.L : this.R, at, amount);
+          this.strike(this.leadLeft ? this.R : this.L, at + 0.03, 0.7 * amount);
+          this.beatFree = at + 0.6;
+        }
+      }
+    }
   }
 
   constructor(root: THREE.Object3D) {
@@ -479,6 +891,8 @@ export class Body {
       } else this.headBone = undefined;
     }
 
+    this.stance = Stance.find(root);
+
     for (const [key, bone] of bones) {
       const parentWorld = bone.parent!.getWorldQuaternion(new THREE.Quaternion());
       this.joints.set(key, {
@@ -492,7 +906,12 @@ export class Body {
 
   /** Every bone this class poses each frame. */
   get bones(): THREE.Object3D[] {
-    return [...this.joints.values()].map((j) => j.bone).concat(this.fingers.map((f) => f.joint.bone));
+    return [...this.joints.values()].map((j) => j.bone).concat(this.fingers.map((f) => f.joint.bone), this.stanceBones);
+  }
+
+  /** The pelvis and legs, posed here while standing and handed over whole to a clip that walks or sits. */
+  get stanceBones(): THREE.Object3D[] {
+    return this.stance?.bones ?? [];
   }
 
   /** True when the model has arms to move. */
@@ -542,22 +961,11 @@ export class Body {
       // Asked for by name: played at full size and held, whatever the voice is doing.
       const { name, seconds } = this.requested;
       this.requested = undefined;
-      this.begin(name, Math.min(1.3, 1.05 * T.gesture_size), time, seconds);
-      this.actUntil = time + seconds;
+      this.actUntil = this.begin(name, Math.min(1.3, 1.05 * T.gesture_size), time, seconds) + seconds;
     }
     const acting = time < this.actUntil;
 
-    // A stressed syllable starts a new gesture, chosen from what suits the mood.
-    const stressed = emphasis > 0.32;
-    if (talking && stressed && !this.wasStressed && time >= this.holdUntil && !acting) {
-      const words = VOCABULARY[this.mood];
-      let name = words[Math.floor(Math.random() * words.length)];
-      // The same gesture twice running reads as a tic.
-      if (name === this.lastAct) name = words[Math.floor(Math.random() * words.length)];
-      const size = Math.min(1.4, (0.75 + Math.random() * 0.35) * T.gesture_size);
-      this.begin(name, size, time, 0.55 + Math.random() * 0.7);
-    }
-    this.wasStressed = stressed;
+    this.plan(time, talking, acting, emphasis);
 
     // Waiting on an answer: now and then a hand goes to the chin, and comes down again.
     if (this.thinking && !talking && !acting) {
@@ -567,8 +975,7 @@ export class Body {
       }
       if (time >= this.nextPonder) {
         const seconds = 4 + Math.random() * 4;
-        this.begin('think', 0.95 * Math.min(1.2, T.gesture_size), time, seconds);
-        this.actUntil = time + seconds;
+        this.actUntil = this.begin('think', 0.95 * Math.min(1.2, T.gesture_size), time, seconds) + seconds;
         this.nextPonder = this.actUntil + 6 + Math.random() * 8;
       }
     } else if (!this.thinking) {
@@ -576,86 +983,111 @@ export class Body {
       this.thinkingSince = 0;
     }
 
-    if (time >= this.followAt && this.followAt > 0) {
-      if (this.followLeft) this.targetL = this.followTarget;
-      else this.targetR = this.followTarget;
-      this.followAt = 0;
-    }
+    // What the arms are for right now. A change of that is what lowers them, lifts them to the keys, or readies them to talk.
     const held = time < this.actUntil;
-    if (!talking && !held) {
-      this.targetL = this.targetR = 0;
-      this.followTarget = 0;
-      this.shapeL = this.shapeR = 'relaxed';
-      this.accentTarget.shoulders = this.accentTarget.lean = this.accentTarget.tilt = this.accentTarget.chin = 0;
-      this.waving = 0;
-      if (this.typing) {
-        this.formNameL = this.formNameR = 'type';
-        this.targetL = this.targetR = 1;
-        this.shapeL = this.shapeR = 'relaxed';
+    // A gesture set off for a word that is about to be said counts as talking, though no sound has come yet.
+    const mode = held ? 'act' : talking || time < this.landAt + 0.4 ? 'talk' : this.typing ? 'type' : 'down';
+    if (mode !== this.mode) {
+      if (mode === 'down') {
+        // Let down slowly and softly, the opposite of how they came up.
+        this.both('rest', 0, time, 2);
+        this.settle(time, 0.8);
+        this.relaxed = true;
+      } else if (mode === 'type') {
+        this.both('type', 1, time, 1.3);
+        this.settle(time, 0.8);
+        this.relaxed = true;
+      } else if (mode === 'talk' && this.mode !== 'act' && Math.max(this.L.g.to, this.R.g.to) < 0.14) {
+        // Talking, the hands come off the thighs a little even before the first gesture.
+        this.both('rest', 0.14, time, 1.5);
       }
+      this.mode = mode;
     }
-    this.typingNow += ((this.typing && !talking && !held ? 1 : 0) - this.typingNow) * ease(dt, 5);
-    if (talking) {
-      this.targetL = Math.max(this.targetL, 0.14);
-      this.targetR = Math.max(this.targetR, 0.14);
-    }
-    if (talking && !held && time >= this.holdUntil + 1.2) {
-      // Held long enough: relax to a low talking position until the next stress.
-      const fade = 1 - ease(dt, 1.5);
-      this.targetL *= fade;
-      this.targetR *= fade;
-      for (const key of ['shoulders', 'lean', 'tilt', 'chin'] as const) this.accentTarget[key] *= fade;
-    }
-    // Up fast with a little overshoot, down slow and soft.
-    const rise = (x: number, v: number, target: number): [number, number] => {
-      const up = target > x;
-      const k = up ? 95 : 26;
-      const c = up ? 12.5 : 9.5;
-      const speed = v + (k * (target - x) - c * v) * step;
-      return [x + speed * step, speed];
-    };
-    [this.gestureL, this.speedL] = rise(this.gestureL, this.speedL, this.targetL);
-    [this.gestureR, this.speedR] = rise(this.gestureR, this.speedR, this.targetR);
-    const ka = ease(dt, 6);
-    for (const key of ['shoulders', 'lean', 'tilt', 'chin'] as const) {
-      this.accent[key] += (this.accentTarget[key] - this.accent[key]) * ka;
+    this.typingNow += ((mode === 'type' ? 1 : 0) - this.typingNow) * ease(dt, 5);
+    // Hands that are up stay up between gestures that follow closely: dropping them after every one reads as
+    // nervous. They come down to a low talking position only when nothing worth a gesture is coming for a while.
+    if (mode === 'talk' && !this.relaxed && time >= this.holdUntil + 0.6 && !this.pending && !this.moreComing(time, 1.6)) {
+      this.both('rest', 0.22, time, 1.8);
+      this.settle(time, 0.9);
+      this.relaxed = true;
     }
 
-    const kf = ease(dt, 8);
-    for (let i = 0; i < 6; i++) {
-      this.formL[i] += (ARM_FORMS[this.formNameL][i] - this.formL[i]) * kf;
-      this.formR[i] += (ARM_FORMS[this.formNameR][i] - this.formR[i]) * kf;
-    }
-    const fl = this.formL;
-    const fr = this.formR;
+    this.L.tick(time, step);
+    this.R.tick(time, step);
+    for (const key of ['shoulders', 'lean', 'tilt', 'chin'] as const) this.accent[key].tick(time);
+    this.wavingNow += (this.waving - this.wavingNow) * ease(dt, 6);
+    const fl = this.L.a;
+    const fr = this.R.a;
 
-    const breath = Math.sin(time * 1.5);
-    const shift = Math.sin(time * 0.31);
+    // Breathing is not a metronome: its pace and depth wander, and breathing in is quicker than breathing out.
+    this.breathAt += Math.min(dt, 0.1) * 1.5 * (1 + 0.2 * wander(time * 0.11, 1));
+    const breath = Math.sin(this.breathAt + 0.4 * Math.sin(this.breathAt)) * (1 + 0.2 * wander(time * 0.07, 2));
+
+    // Standing, the weight is on one foot or the other, and moves across now and then: at the end of a phrase while
+    // talking, and at no fixed time otherwise.
+    let pelvisTilt = 0;
+    let pelvisYaw = 0;
+    const stance = this.stance;
+    if (stance) {
+      const off = time - this.cueClock;
+      const phraseEnd = talking && time >= this.lastShift + 5 && this.cues.some((c) => c.last && Math.abs(c.at + off + 0.25 - time) < 0.15);
+      if (time >= this.nextShift || phraseEnd) {
+        const now = this.weight.to;
+        const side = now > 0.1 ? -1 : now < -0.1 ? 1 : Math.random() < 0.5 ? -1 : 1;
+        // Mostly onto the other foot; sometimes back to both.
+        const to = Math.random() < 0.18 && Math.abs(now) > 0.3 ? (Math.random() - 0.5) * 0.3 : side * (0.55 + 0.45 * Math.random());
+        this.weight.go(to, time, 1.3 + 0.6 * Math.abs(to - now) + 0.6 * Math.random());
+        this.lastShift = time;
+        this.nextShift = time + 9 + 16 * Math.random() ** 1.5;
+      }
+      this.weight.tick(time);
+      const s = this.weight.x;
+      // The hip over the standing leg rides up and the other drops, which bends that knee. Squared, so that the pelvis
+      // passes through level gently and neither knee snaps straight on the way across.
+      pelvisTilt = 0.04 * s * Math.abs(s);
+      pelvisYaw = 0.03 * s + 0.008 * wander(time * 0.1, 11);
+      // No one stands quite still: the body is balanced, a few millimetres this way and that.
+      const driftX = stance.leg * (0.004 * wander(time * 0.13, 3) + 0.0015 * wander(time * 0.37, 4));
+      const driftZ = stance.leg * 0.004 * wander(time * 0.11, 5);
+      stance.apply(0.32 * stance.halfWidth * s + driftX, -(0.0015 * stance.leg + stance.halfWidth * Math.abs(pelvisTilt)), driftZ, pelvisYaw, pelvisTilt);
+    }
     // A steady lean in while talking. No per-word dip: that read as lunging.
     // At a keyboard the back is never still: leaning in to read, sitting back, a slow shift of weight.
     const work = this.typingNow;
-    const lean = (talking ? 0.045 * energy : 0) + this.accent.lean + work * (0.05 + 0.045 * Math.sin(time * 0.19) + 0.02 * Math.sin(time * 0.53 + 1));
-    const lift = this.accent.shoulders;
+    const lean = (talking ? 0.045 * energy : 0) + this.accent.lean.x + work * (0.05 + 0.045 * Math.sin(time * 0.19) + 0.02 * Math.sin(time * 0.53 + 1));
+    const lift = this.accent.shoulders.x;
 
     // Torso: breathing, a slow weight shift, a slight lean in while talking, and whatever the gesture asks.
-    const turnY = 0.05 * Math.sin(time * 0.23) + 0.13 * energy * Math.sin(time * 1.1) + work * 0.05 * Math.sin(time * 0.37 + 2);
-    const tiltZ = 0.03 * shift + 0.08 * energy * Math.sin(time * 0.83 + 1) + this.accent.tilt * 0.25;
+    // The spine leans back against the pelvis, so the shoulders end up tipped a little the other way from the hips.
+    const turnY = 0.035 * wander(time * 0.08, 7) + 0.015 * wander(time * 0.21, 8) - 0.45 * pelvisYaw + 0.13 * energy * Math.sin(time * 1.1) + work * 0.05 * Math.sin(time * 0.37 + 2);
+    const settle = stance ? -0.75 * pelvisTilt + 0.008 * wander(time * 0.09, 6) : 0.03 * Math.sin(time * 0.31);
+    const tiltZ = settle + 0.08 * energy * Math.sin(time * 0.83 + 1) + this.accent.tilt.x * 0.25;
     this.pose('spine', lean + 0.012 * Math.sin(time * 0.47), turnY, tiltZ);
-    this.pose('chest', -0.018 * breath + lean * 0.6 - lift * 0.15, turnY * 0.6 + 0.07 * (this.gestureL - this.gestureR), tiltZ * 0.5);
-    this.pose('shoulderL', 0, 0, 0.02 * breath + 0.2 * this.gestureL + lift);
-    this.pose('shoulderR', 0, 0, -0.02 * breath - 0.2 * this.gestureR - lift);
+    this.pose('chest', -0.018 * breath + lean * 0.6 - lift * 0.15, turnY * 0.6 + 0.07 * (this.L.g.x - this.R.g.x), tiltZ * 0.5);
+    // The shoulder is part of the arm: it lifts as the arm does, about a third of the way, and comes forward with a reach.
+    // It moves with the upper arm, so it is under way before the hand.
+    const forwardL = 0.22 * Math.max(0, fl[0].x - 0.45);
+    const forwardR = 0.22 * Math.max(0, fr[0].x - 0.45);
+    this.pose('shoulderL', 0, -forwardL, 0.006 * breath + 0.2 * this.L.g.x + lift);
+    this.pose('shoulderR', 0, forwardR, -0.006 * breath - 0.2 * this.R.g.x - lift);
 
     // Arms. Negative x swings forward; positive z moves the left arm outward.
     const beat = (rate: number, phase: number) => Math.sin(time * rate + phase);
-    const gl = this.gestureL;
-    const gr = this.gestureR;
+    const gl = this.L.g.x;
+    const gr = this.R.g.x;
     // Idle arms swing a touch with the weight shift, so they never hang dead still.
-    const swingL = 0.035 * Math.sin(time * 0.53) + 0.02 * Math.sin(time * 1.31);
-    const swingR = 0.035 * Math.sin(time * 0.47 + 2) + 0.02 * Math.sin(time * 1.13 + 1);
-    // The hand trails the arm: bent back on the way up, catching up as the arm settles.
-    const dragL = THREE.MathUtils.clamp(this.speedL * 0.07, -0.35, 0.35);
-    const dragR = THREE.MathUtils.clamp(this.speedR * 0.07, -0.35, 0.35);
-    const wag = this.waving * 0.38 * Math.sin(time * 9.5);
+    const swingL = 0.014 * wander(time * 0.17, 9) + 0.006 * wander(time * 0.45, 10);
+    const swingR = 0.014 * wander(time * 0.15, 12) + 0.006 * wander(time * 0.41, 13);
+    // A hanging arm hangs straight down whatever the body under it does: it does not tip over with the torso or pump
+    // with the breath. It trails a little behind a shift of weight. An arm that is raised is held, and goes with the body.
+    const lean0 = pelvisTilt + 1.5 * tiltZ;
+    const trail = -0.008 * this.weight.v;
+    const hangL = (1 - Math.min(1, gl * 4)) * (trail - lean0) - 0.006 * breath;
+    const hangR = (1 - Math.min(1, gr * 4)) * (trail - lean0) + 0.006 * breath;
+    // The hand trails the arm: bent back as the arm sets off, swinging on a little as it stops.
+    const dragL = this.L.sway;
+    const dragR = this.R.sway;
+    const wag = this.wavingNow * 0.38 * Math.sin(time * 9.5);
     const wagL = this.waveLeft ? wag * gl : 0;
     const wagR = this.waveLeft ? 0 : wag * gr;
     // Typing: the arms hold still but for the hands drifting along the keys, and the fingers do the work.
@@ -666,25 +1098,24 @@ export class Body {
     const reachR = ty * (0.07 * Math.sin(time * 1.1 + 2) + 0.035 * Math.sin(time * 2.5));
     const farL = ty * (0.04 * Math.sin(time * 0.63 + 0.5) + 0.02 * Math.sin(time * 1.7));
     const farR = ty * (0.04 * Math.sin(time * 0.71 + 2.4) + 0.02 * Math.sin(time * 1.9 + 1));
-    this.clearL = this.clearOfHead(true, this.clearL, dt);
-    this.clearR = this.clearOfHead(false, this.clearR, dt);
-    this.pose('armL', -0.08 - fl[0] * gl + swingL - farL, 0, 0.04 + fl[1] * gl + 0.02 * breath);
-    this.pose('armR', -0.08 - fr[0] * gr + swingR - farR, 0, -0.04 - fr[1] * gr - 0.02 * breath);
-    this.pose('foreL', -0.26 + swingL - fl[2] * gl - 0.12 * calm * gl * beat(3.1, 0), -fl[3] * gl + wagL + reachL, 0.1 * calm * gl * beat(2.3, 1) - this.clearL, fl[4] * gl * 0.6);
-    this.pose('foreR', -0.26 + swingR - fr[2] * gr - 0.12 * calm * gr * beat(2.8, 2), fr[3] * gr + wagR + reachR, 0.1 * calm * gr * beat(2.6, 3) + this.clearR, -fr[4] * gr * 0.6);
-    this.pose('handL', -0.2 * gl * (0.5 + emphasis), 0, 0.12 * calm * gl * beat(2.9, 0.5) + fl[5] * gl - dragL, fl[4] * gl * 0.4);
-    this.pose('handR', -0.2 * gr * (0.5 + emphasis), 0, 0.12 * calm * gr * beat(2.5, 2.5) - fr[5] * gr + dragR, -fr[4] * gr * 0.4);
+    this.L.clear = this.clearOfHead(true, this.L.clear, dt);
+    this.R.clear = this.clearOfHead(false, this.R.clear, dt);
+    // A held hand is held: it drifts only slightly, so it is not frozen. The words move it with a beat (see strike()).
+    const drift = 0.45 * calm;
+    const hitL = this.L.beat.x;
+    const hitR = this.R.beat.x;
+    this.pose('armL', -0.08 - fl[0].x + swingL - farL, 0, 0.04 + fl[1].x + hangL);
+    this.pose('armR', -0.08 - fr[0].x + swingR - farR, 0, -0.04 - fr[1].x + hangR);
+    this.pose('foreL', -0.26 + swingL - fl[2].x + hitL - 0.12 * drift * gl * beat(3.1, 0), -fl[3].x + wagL + reachL, 0.1 * drift * gl * beat(2.3, 1) - this.L.clear, fl[4].x * 0.6);
+    this.pose('foreR', -0.26 + swingR - fr[2].x + hitR - 0.12 * drift * gr * beat(2.8, 2), fr[3].x + wagR + reachR, 0.1 * drift * gr * beat(2.6, 3) + this.R.clear, -fr[4].x * 0.6);
+    this.pose('handL', -0.12 * gl, 0, 0.12 * drift * gl * beat(2.9, 0.5) + fl[5].x - dragL, fl[4].x * 0.4);
+    this.pose('handR', -0.12 * gr, 0, 0.12 * drift * gr * beat(2.5, 2.5) - fr[5].x + dragR, -fr[4].x * 0.4);
 
-    // Fingers ease toward the current hand shape, with a slight flutter so they are never frozen.
-    const k = ease(dt, 7);
-    for (let i = 0; i < 4; i++) {
-      this.curlL[i] += (HAND_SHAPES[this.shapeL][i] - this.curlL[i]) * k;
-      this.curlR[i] += (HAND_SHAPES[this.shapeR][i] - this.curlR[i]) * k;
-    }
+    // Fingers follow the current hand shape (see Arm), with a slight flutter so they are never frozen.
     for (const { left, finger, joint, axis } of this.fingers) {
       // Typing, each finger taps in its own time: quick dips, not a wave.
       const tap = ty * 0.2 * Math.max(0, Math.sin(time * (9 + finger * 1.7 + (left ? 0 : 0.9)) + finger * 2.1 + (left ? 0 : 1.3))) ** 3;
-      const curl = (left ? this.curlL : this.curlR)[finger] + 0.04 * Math.sin(time * 1.7 + finger * 1.3 + (left ? 0 : 2)) + tap;
+      const curl = (left ? this.L : this.R).curl[finger] + 0.04 * Math.sin(time * 1.7 + finger * 1.3 + (left ? 0 : 2)) + tap;
       this.turn.setFromAxisAngle(axis, curl);
       joint.bone.quaternion.copy(joint.parentWorldInv).multiply(this.turn).multiply(joint.parentWorld).multiply(joint.rest);
     }

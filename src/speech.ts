@@ -1,5 +1,6 @@
 // Speaks text through the voice proxy and keeps a viseme timeline on the same
 // clock as the audio, so the mouth cannot drift from the sound.
+import { Prosody, type Cue } from './prosody';
 import type { RigProfile } from './rigs';
 import { MouthFollower, pruneVisemes, sampleVisemes, textToVisemes, type VisemeEvent } from './visemes';
 
@@ -118,7 +119,20 @@ export class Speaker {
     }
     this.sources.clear();
     this.events.length = 0;
+    this.prosody.clear();
     this.nextTime = 0;
+  }
+
+  private readonly prosody = new Prosody();
+
+  /** The stressed words coming up in what is being said, with times on the clock `clock` reads. For timing gestures. */
+  get cues(): readonly Cue[] {
+    return this.prosody.cues;
+  }
+
+  /** The time the sound is at, in seconds. */
+  get clock(): number {
+    return this.ctx?.currentTime ?? 0;
   }
 
   /** Blendshape weights for the mouth right now. Call once per frame. */
@@ -126,6 +140,7 @@ export class Speaker {
     if (!this.ctx) return new Map();
     const now = this.ctx.currentTime;
     pruneVisemes(this.events, now);
+    this.prosody.prune(now);
     const gain = this.jawGain();
     const dt = now - this.mouthTime;
     this.mouthTime = now;
@@ -180,6 +195,7 @@ export class Speaker {
         if (settled) return;
         settled = true;
         if (this.socket === ws) this.socket = undefined;
+        if (generation === this.generation) this.prosody.flush();
         if (generation !== this.generation) {
           resolve({ firstAudioMs, silentPreview: false, interrupted: true, error });
         } else if (firstAudioMs === null) {
@@ -258,6 +274,7 @@ export class Speaker {
     const starts = startsMs.map((ms) => utteranceStart + ms / 1000);
     const durs = dursMs.map((ms) => ms / 1000);
     this.events.push(...textToVisemes(chars, starts, durs));
+    this.prosody.feed(chars, starts, durs);
   }
 
   /** Mouth-only playback at a typical speaking rate, with no sound. */
@@ -268,6 +285,8 @@ export class Speaker {
     const starts = chars.map((_, i) => t0 + i * PER_CHAR);
     const durs = chars.map(() => PER_CHAR);
     this.events.push(...textToVisemes(chars, starts, durs));
+    this.prosody.feed(chars, starts, durs);
+    this.prosody.flush();
     this.nextTime = t0 + chars.length * PER_CHAR;
   }
 }

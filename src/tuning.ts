@@ -24,6 +24,10 @@ export const TUNING_DEFAULTS = {
   expression_strength: 1,
   /** Multiplies how far the brows move, the eyes widen and narrow, and the cheeks lift under them, in expressions and in idle life. Blinks and gaze are not changed. A face with small or narrow eyes needs more than one with large eyes for the same look. */
   upper_face_strength: 1,
+  /** Multiplies how much the eyes act while talking: narrowing, widening and lowering through a line, and dropping away at the end of a phrase. 0 keeps them as the expression set them. */
+  eye_acting: 1,
+  /** Extra bend at every finger joint of a hand at rest, in radians. For a character modelled with dead straight fingers, whose relaxed hand would otherwise look flat; about 0.2 to 0.3. */
+  relaxed_finger_curl: 0,
   /** Multiplies how long the mouth takes to glide into and out of each speech shape. Above 1 is softer; a realistic face needs more than a cartoon one. */
   lip_sync_softness: 1,
   /** Multiplies how far the mouth moves for speech. */
@@ -73,6 +77,8 @@ export const CHARACTER_KEYS: ReadonlySet<string> = new Set<TuningKey>([
   'head_motion_softness',
   'expression_strength',
   'upper_face_strength',
+  'eye_acting',
+  'relaxed_finger_curl',
   'lip_sync_softness',
   'mouth_size',
   'mouth_inertia',

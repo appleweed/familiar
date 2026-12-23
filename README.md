@@ -30,6 +30,9 @@ Familiar is an independent project. It is not made or endorsed by Anthropic.
 - **Things to look at.** Claude can open panels beside the character for lists,
   numbers and commands, and bring 3D objects, effects, sounds and a backdrop into
   the scene.
+- **Can be filmed.** Claude composes camera shots, lights the character with
+  named setups, passes a spotlight across the face, and plays a whole scripted
+  scene in one go. [Shots, lighting and scenes](docs/filming.md).
 - **Plays games with you.** Ask Claude for a game and a board opens beside the
   character: you move by clicking, Claude moves and talks about it. Chess is
   included, and a game is just a web page, so you can

@@ -10,6 +10,7 @@
 // These are the main messages; the handlers below are the full list (the camera, echo test,
 // character, tuning, a game's saves and the language it expects have their own).
 // Page -> server:  {type:"stage-problem", message} | {type:"panel-closed", side} | {type:"ready"} | {type:"muted", muted} | {type:"heard", text} | {type:"spoke", id, interrupted, error?}
+import { lightingNow, useLighting, type Lighting } from './lighting.js';
 import { LANGUAGES, type Language } from './g2p/index.js';
 import { conversationLanguage, setLineLanguage, setSecondLanguage } from './language.js';
 import { WebSocket, type WebSocketServer } from 'ws';
@@ -188,6 +189,9 @@ export class Hub {
       if (this.ears) ws.send(JSON.stringify({ type: 'stage', op: 'ears', provider: this.ears }));
       if (this.voice) ws.send(JSON.stringify({ type: 'stage', op: 'voice', ...this.voice }));
       if (this.backdrop) ws.send(JSON.stringify({ type: 'stage', op: 'backdrop', url: this.backdrop }));
+      // A page that opens goes straight to the lighting last chosen.
+      const lit = lightingNow();
+      if (lit) ws.send(JSON.stringify({ type: 'stage', op: 'lighting', setup: lit.setup, seconds: 0.05 }));
       ws.send(JSON.stringify({ type: 'stage', op: 'agent', present: this.agentPresent }));
 
       ws.on('message', (raw) => {
@@ -992,10 +996,21 @@ export class Hub {
     this.send({ type: 'stage', ...payload });
   }
 
+  setLighting(setup: Lighting, seconds: number | undefined, name?: string): void {
+    this.requirePage();
+    useLighting(setup, name);
+    this.send({ type: 'stage', op: 'lighting', setup, seconds });
+  }
+
   setBackdrop(url: string | null): void {
     this.requireOpenPage();
     this.backdrop = url;
     this.send({ type: 'stage', op: 'backdrop', url });
+  }
+
+  /** A scripted scene is playing, or has ended: between its lines the character is not shown as thinking. */
+  performing(on: boolean): void {
+    this.send({ type: 'stage', op: 'performing', on });
   }
 
   /** Things the page could not show or play since the last call. */

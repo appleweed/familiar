@@ -116,7 +116,7 @@ export class Avatar {
   private clipWeight = 0;
   private clipDirty = false;
   /** Bones a clip moves: where they rest, what the clip wants this frame, and how much say the clip gets. */
-  private driven: Array<{ bone: THREE.Object3D; rest: THREE.Quaternion; clip: THREE.Quaternion; procedural: boolean; share: number }> = [];
+  private driven: Array<{ bone: THREE.Object3D; rest: THREE.Quaternion; clip: THREE.Quaternion; procedural: boolean; stance: boolean; share: number }> = [];
   private hips: THREE.Object3D | undefined;
   private forearms: THREE.Object3D[] = [];
   /** Radians the forearms are raised over the clip, to keep resting hands out of the knees. */
@@ -125,6 +125,12 @@ export class Avatar {
   private readonly liftTurn = new THREE.Quaternion();
   private readonly liftParent = new THREE.Quaternion();
   private readonly hipsRest = new THREE.Vector3();
+  private standsAlone = false;
+  /** The neck takes a share of every turn of the head, as a person's does. */
+  private neck?: THREE.Object3D;
+  private readonly neckRest = new THREE.Quaternion();
+  private readonly neckEuler = new THREE.Euler();
+  private readonly neckQuat = new THREE.Quaternion();
   private readonly hipsClip = new THREE.Vector3();
   /** Standing height in metres. */
   readonly height: number;
@@ -196,6 +202,13 @@ export class Avatar {
 
     const procedural = new Set<THREE.Object3D>(this.body.bones);
     if (this.head) procedural.add(this.head);
+    this.neck = findBone(root, /^(mixamorig:?)?neck$|^neck_01$/i);
+    if (this.neck === this.head || !this.head) this.neck = undefined;
+    if (this.neck) {
+      procedural.add(this.neck);
+      this.neckRest.copy(this.neck.quaternion);
+    }
+    const stance = new Set<THREE.Object3D>(this.body.stanceBones);
     root.traverse((node) => {
       if (!(node as THREE.Bone).isBone) return;
       this.driven.push({
@@ -203,12 +216,15 @@ export class Avatar {
         rest: node.quaternion.clone(),
         clip: node.quaternion.clone(),
         procedural: procedural.has(node),
+        stance: stance.has(node),
         // The head keeps most of its own attention and expression while the body walks.
         share: node === this.head ? 0.25 : 0.92,
       });
     });
     this.hips = findBone(root, /^(mixamorig:?)?hips$/i);
     if (this.hips) this.hipsRest.copy(this.hips.position);
+    // The body places the hips itself each frame when it has legs to stand on.
+    this.standsAlone = Boolean(this.hips) && this.body.stanceBones.includes(this.hips!);
     this.forearms = [/^(mixamorig:?)?leftforearm$/i, /^(mixamorig:?)?rightforearm$/i]
       .map((p) => findBone(root, p))
       .filter((b): b is THREE.Object3D => Boolean(b));
@@ -495,10 +511,13 @@ export class Avatar {
       this.armFreedom += (this.armFreedomTarget - this.armFreedom) * (1 - Math.exp(-dt * 4));
       const loosen = 1 - (this.armsWhole ? 1 : 0.6) * this.armFreedom;
       for (const d of this.driven) {
-        if (d.procedural) d.bone.quaternion.slerp(d.clip, w * d.share * (d.bone === this.head ? 1 : loosen));
+        // The legs and pelvis stand by themselves, and a clip that walks or sits takes them over whole.
+        if (d.stance) d.bone.quaternion.slerp(d.clip, w);
+        else if (d.procedural) d.bone.quaternion.slerp(d.clip, w * d.share * (d.bone === this.head || d.bone === this.neck ? 1 : loosen));
         else d.bone.quaternion.copy(d.rest).slerp(d.clip, w);
       }
-      this.hips?.position.copy(this.hipsRest).lerp(this.hipsClip, w);
+      if (this.hips && !this.standsAlone) this.hips.position.copy(this.hipsRest);
+      this.hips?.position.lerp(this.hipsClip, w);
       const guarded = this.armFreedom > 0.01 && !this.armsWhole && Boolean(this.activeClip?.startsWith('sit'));
       if (guarded) this.keepHandsAboveSeat(w);
       if (this.forearmLift > 0.001) {
@@ -518,7 +537,7 @@ export class Avatar {
     } else if (this.clipDirty) {
       // Back to standing: put the bones only a clip moves where they rest.
       for (const d of this.driven) if (!d.procedural) d.bone.quaternion.copy(d.rest);
-      this.hips?.position.copy(this.hipsRest);
+      if (!this.standsAlone) this.hips?.position.copy(this.hipsRest);
       this.clipDirty = false;
     }
     this.applyBoneOffsets(w > 0);
@@ -567,8 +586,9 @@ export class Avatar {
     const now = performance.now() / 1000;
     const dt = Math.min(0.1, Math.max(0, now - this.nodAt));
     this.nodAt = now;
-    if (soft <= 1) this.headNod = nod;
-    else this.headNod += (nod * Math.sqrt(Math.min(soft, 4)) - this.headNod) * (1 - Math.exp((-dt * 14) / soft));
+    // Even at 1 the dip is eased into: taken as it comes, the stress arrives as a jolt of the head on every stressed word.
+    const slow = Math.max(1, soft);
+    this.headNod += (nod * 1.15 * Math.sqrt(Math.min(slow, 4)) - this.headNod) * (1 - Math.exp((-dt * 12) / slow));
     this.headYaw = yaw;
   }
 
@@ -619,7 +639,12 @@ export class Avatar {
     // How far the head has drifted off the person, apart from any turn it means to make.
     this.headDriftYaw = this.swayEuler.y - this.headYaw;
     this.headDriftPitch = this.swayEuler.x;
-    this.swayQuat.setFromEuler(this.swayEuler);
+    if (this.neck) {
+      // A third of the turn is the neck's and the rest the head's: turned at one joint alone, a head looks like it is on a pin.
+      const e = this.swayEuler;
+      this.neck.quaternion.copy(this.neckRest).multiply(this.neckQuat.setFromEuler(this.neckEuler.set(e.x * 0.35, e.y * 0.35, e.z * 0.35)));
+      this.swayQuat.setFromEuler(this.neckEuler.set(e.x * 0.65, e.y * 0.65, e.z * 0.65));
+    } else this.swayQuat.setFromEuler(this.swayEuler);
     this.swayTarget.quaternion.copy(this.swayRest).multiply(this.swayQuat);
   }
 

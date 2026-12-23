@@ -1,7 +1,9 @@
 // Everything the face does besides lip-sync: a held expression chosen by the
-// agent, brow and eye emphasis that follows the voice, and small eye darts.
+// agent, brow and eye emphasis that follows the voice, small eye darts, and the eyes'
+// own acting: narrowing, widening and lowering through a line as a speaker's do.
 // Output is ARKit blendshape weights, layered on top of the mouth shapes.
 
+import type { Cue } from './prosody';
 import { T } from './tuning';
 
 export const EXPRESSIONS = ['neutral', 'happy', 'surprised', 'concerned', 'curious', 'thinking'] as const;
@@ -52,6 +54,33 @@ export class Face {
   private levelAvg = 0;
   private emphasis = 0;
   private energy = 0;
+
+  // The eyes' acting. A speaker's eyes do not hold one shape through a line: they narrow on a hard thought, open on a
+  // stressed word, and drop for a moment where a phrase ends. Which they do most depends on the expression held.
+  private cues: readonly Cue[] = [];
+  private cueClock = 0;
+  /** The stressed words coming up and the time on their clock now (see Prosody), for timing the eyes to the words. */
+  setCues(cues: readonly Cue[], clock: number): void {
+    this.cues = cues;
+    this.cueClock = clock;
+  }
+  /** How narrowed, how widened and how heavy-lidded the eyes are, and are heading for. */
+  private readonly eye = { narrow: 0, wide: 0, heavy: 0 };
+  private readonly eyeWant = { narrow: 0, wide: 0, heavy: 0 };
+  private eyeRate = 3;
+  private nextEye = 0;
+  private eyePulse = 0;
+  private eyePulseWant = 0;
+  /** Cues already answered, so each is answered once. */
+  private readonly eyeSeen = new WeakSet<Cue>();
+  private static readonly EYE_BEATS: Record<Expression, [narrow: number, wide: number, heavy: number]> = {
+    neutral: [0.3, 0.25, 0.2],
+    happy: [0.45, 0.25, 0.05],
+    surprised: [0.05, 0.65, 0],
+    concerned: [0.4, 0.15, 0.3],
+    curious: [0.35, 0.35, 0.05],
+    thinking: [0.4, 0.1, 0.3],
+  };
 
   // Eye darts
   private gazeX = 0;
@@ -191,6 +220,59 @@ export class Face {
     this.gazeX += (this.gazeTargetX - this.driftYaw * Face.EYE_PER_RADIAN * this.holding - this.gazeX) * g;
     this.gazeY += (this.gazeTargetY + this.driftPitch * Face.EYE_PER_RADIAN * this.holding - this.gazeY) * g;
 
+    // The eyes' acting.
+    const acting = Math.max(0, T.eye_acting);
+    const want = this.eyeWant;
+    if (speaking && acting > 0) {
+      const off = time - this.cueClock;
+      for (const cue of this.cues) {
+        const until = cue.at + off - time;
+        if (until > 0.12 || until < -0.3 || this.eyeSeen.has(cue)) continue;
+        this.eyeSeen.add(cue);
+        // A stressed word: the eyes answer it, the way they are already leaning.
+        if (cue.weight >= 0.55) this.eyePulseWant = Math.min(1, 0.5 + cue.weight * 0.5);
+        if (cue.last && !looking) {
+          // The end of a phrase: the lids come down and the eyes leave the person for a moment, then come back.
+          want.narrow = want.wide = 0;
+          want.heavy = 0.2 + 0.12 * Math.random();
+          this.eyeRate = 5;
+          this.nextEye = time + 0.55 + 0.4 * Math.random();
+          this.onViewer = false;
+          this.gazeTargetX = (Math.random() < 0.5 ? -1 : 1) * (0.08 + 0.1 * Math.random());
+          this.gazeTargetY = -0.1 - 0.08 * Math.random();
+          this.nextDart = this.nextEye;
+        }
+      }
+      if (time >= this.nextEye) {
+        const [narrow, wide, heavy] = Face.EYE_BEATS[active];
+        const pick = Math.random();
+        const wasNarrow = want.narrow > 0;
+        const wasWide = want.wide > 0;
+        want.narrow = want.wide = want.heavy = 0;
+        const toNarrow = pick < narrow;
+        const toWide = !toNarrow && pick < narrow + wide;
+        if ((toNarrow && wasWide) || (toWide && wasNarrow)) {
+          // Never straight from narrowed to wide or back: the eyes rest between, as a face's do.
+          this.eyeRate = 2.5;
+          this.nextEye = time + 0.7 + 0.5 * Math.random();
+        } else {
+          if (toNarrow) want.narrow = 0.2 + 0.2 * Math.random();
+          else if (toWide) want.wide = 0.22 + 0.22 * Math.random();
+          else if (pick < narrow + wide + heavy) want.heavy = 0.12 + 0.12 * Math.random();
+          this.eyeRate = 1.6 + 1.6 * Math.random();
+          this.nextEye = time + 1.6 + 2.6 * Math.random();
+        }
+      }
+    } else {
+      want.narrow = want.wide = want.heavy = 0;
+      this.eyeRate = 2.5;
+      this.nextEye = time + 0.3;
+    }
+    for (const key of ['narrow', 'wide', 'heavy'] as const) this.eye[key] += (want[key] - this.eye[key]) * ease(dt, this.eyeRate);
+    // The answer to a stressed word rises over a tenth of a second or so and falls away slower: not a flick.
+    this.eyePulseWant *= Math.exp(-dt * 4);
+    this.eyePulse += (this.eyePulseWant - this.eyePulse) * ease(dt, this.eyePulseWant > this.eyePulse ? 9 : 4);
+
     this.out.clear();
     for (const [name, value] of this.held) this.out.set(name, value);
     const add = (name: string, value: number) => {
@@ -202,6 +284,18 @@ export class Face {
     add('browOuterUpRight', this.emphasis * 0.5);
     add('eyeWideLeft', this.emphasis * 0.15);
     add('eyeWideRight', this.emphasis * 0.15);
+    // Narrowed eyes bring the brows down and the cheeks up a little with them; a stressed word pushes whichever way the
+    // eyes are already going.
+    const narrowing = this.eye.narrow > this.eye.wide;
+    const narrow = (this.eye.narrow + (narrowing ? 0.15 * this.eyePulse : 0)) * acting;
+    const wide = (this.eye.wide + (narrowing ? 0 : 0.2 * this.eyePulse)) * acting;
+    for (const side of ['Left', 'Right']) {
+      add(`eyeSquint${side}`, narrow);
+      add(`browDown${side}`, narrow * 0.3);
+      add(`cheekSquint${side}`, narrow * 0.2);
+      add(`eyeWide${side}`, wide);
+      add(`eyeBlink${side}`, this.eye.heavy * acting);
+    }
     // A little warmth while talking, so the face is not flat between stresses.
     add('mouthSmileLeft', this.energy * 0.14);
     add('mouthSmileRight', this.energy * 0.14);

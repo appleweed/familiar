@@ -18,6 +18,17 @@ import { findCharacter, listCharacters } from './characters.js';
 import { AssetError, generateSound, registerAsset } from './assets.js';
 import { AvatarUnavailable, type Hub } from './hub.js';
 import { describeShot, FRAMINGS, savedShot, savedShots, saveShot, type Shot } from './shots.js';
+import { BUILT_IN, describeLighting, LAMPS, lightingNamed, lightingNames, lightingNow, saveLighting, type Lighting } from './lighting.js';
+
+const HEX = z.string().regex(/^#[0-9a-fA-F]{6}$/, 'A colour as #rrggbb.');
+const LAMP = z
+  .object({
+    color: HEX.optional(),
+    intensity: z.number().min(0).max(12).optional().describe('How strong: the studio key is 2.6, its fill 0.55.'),
+    angle_degrees: z.number().min(-180).max(180).optional(),
+    height_degrees: z.number().min(-60).max(89).optional(),
+  })
+  .describe('One lamp: any of its colour (#rrggbb), strength, angle round the character and height above level.');
 import { findGame, gameUrl, listGames, type Kind } from './games.js';
 import { describeTuning, setTuning, tuningOverrides } from './tuning.js';
 import { isCharacterKey } from '../src/tuning.js';
@@ -980,8 +991,8 @@ async function buildServer(hub: Hub): Promise<McpServer> {
         'once, with no reload, and saves it so it stays. How a character moves (gesture size, head sway, walking ' +
         'speed, the sitting cross-fades and every bone correction) is saved with the character on screen, in its ' +
         'own folder, and does not affect the others; the camera and stage settings are saved for the whole app. ' +
-        'Call it with no arguments to list every setting with its current value. Two kinds of key. Named settings, such as walk_speed_scale, gesture_size, expression_strength, upper_face_strength, mouth_inertia, lip_sync_softness, mouth_size, ' +
-        'head_sway, the cross-fade times between sitting clips, camera rates, the object pop-in, and the lighting (key_light, fill_light, rim_light, room_light, exposure). And pose ' +
+        'Call it with no arguments to list every setting with its current value. Two kinds of key. Named settings, such as walk_speed_scale, gesture_size, expression_strength, upper_face_strength, eye_acting, relaxed_finger_curl, mouth_inertia, lip_sync_softness, mouth_size, ' +
+        'head_sway, the cross-fade times between sitting clips, camera rates, the object pop-in, and the lighting (key_light, fill_light, rim_light, room_light, exposure, which multiply whatever set_lighting has on). And pose ' +
         'corrections on any bone, as bone.<Name>.<when>.<axis> in degrees, for example bone.LeftForeArm.seated.x: ' +
         'Name is a Mixamo bone (Hips, Spine, Spine1, Spine2, Neck, Head, LeftShoulder, LeftArm, LeftForeArm, ' +
         'LeftHand, LeftUpLeg, LeftLeg, LeftFoot, the Right ones, and fingers such as LeftHandIndex1); when is ' +
@@ -1009,6 +1020,38 @@ async function buildServer(hub: Hub): Promise<McpServer> {
       }
     },
   );
+
+  const CAMERA_MOVE = {
+    shot: z.string().min(1).max(40).optional(),
+    on: z.string().min(1).max(40).optional(),
+    framing: z.enum(FRAMINGS).optional(),
+    angle_degrees: z.number().min(-180).max(180).optional(),
+    tilt_degrees: z.number().min(-60).max(80).optional(),
+    zoom: z.number().min(0.2).max(8).optional(),
+    raise: z.number().min(-2).max(2).optional(),
+    seconds: z.number().min(0).max(20).optional(),
+  };
+  const SWEEP = {
+    from_degrees: z.number().min(-180).max(180).optional(),
+    to_degrees: z.number().min(-180).max(180).optional(),
+    height_degrees: z.number().min(-60).max(85).optional(),
+    seconds: z.number().min(0.2).max(60).optional(),
+    color: HEX.optional(),
+    intensity: z.number().min(0).max(30).optional(),
+    width_degrees: z.number().min(2).max(80).optional(),
+    stay: z.boolean().optional(),
+  };
+  interface CameraArgs {
+    shot?: string;
+    on?: string;
+    framing?: (typeof FRAMINGS)[number];
+    angle_degrees?: number;
+    tilt_degrees?: number;
+    zoom?: number;
+    raise?: number;
+    seconds?: number;
+    save_as?: string;
+  }
 
   server.registerTool(
     'set_camera',
@@ -1040,7 +1083,10 @@ async function buildServer(hub: Hub): Promise<McpServer> {
         save_as: z.string().min(1).max(40).optional().describe('Keep this composed shot under a name.'),
       },
     },
-    async ({ shot, on, framing, angle_degrees, tilt_degrees, zoom, raise, seconds, save_as }) => {
+    async (args) => pointCamera(args),
+  );
+
+  function pointCamera({ shot, on, framing, angle_degrees, tilt_degrees, zoom, raise, seconds, save_as }: CameraArgs) {
       try {
         const composing = on !== undefined || framing !== undefined || angle_degrees !== undefined || tilt_degrees !== undefined || zoom !== undefined || raise !== undefined;
         const name = shot?.trim().toLowerCase();
@@ -1071,6 +1117,99 @@ async function buildServer(hub: Hub): Promise<McpServer> {
         hub.setCamera({ compose: made, seconds: time });
         if (keep) saveShot(keep, made);
         return text(`Camera: ${describeShot(made)}.${keep ? ` Saved as "${keep}".` : ''} It holds until you ask for another shot.`);
+      } catch (err) {
+        return failure(err);
+      }
+  }
+
+  server.registerTool(
+    'perform',
+    {
+      title: 'Perform a scripted scene',
+      description:
+        'Plays a whole scene in one go: a monologue, a speech to camera, a take for a video. Give the lines in order, and with ' +
+        'any line the camera move, lighting and travelling spotlight that begin as it begins. The app plays it straight ' +
+        'through, with no gap for thinking between the lines and no thinking balloon, which separate speak and set_camera ' +
+        'calls cannot do. Set the opening shot and lighting first with set_camera and set_lighting, or on the first line. ' +
+        'A camera move with seconds about as long as its line glides through the line; the last shot holds afterwards. ' +
+        'By default it then waits for the person and returns what they said, as speak does. For a scene longer than about ' +
+        'half a minute, set wait_for_reply false and call listen afterwards, so the one call does not outlast your client\'s ' +
+        'time limit for a tool call. Keep the camera on the side the key light is on, or the shot shows the shaded cheek.',
+      inputSchema: {
+        beats: z
+          .array(
+            z.object({
+              text: z.string().min(1).max(1200).describe('The words of this line.'),
+              expression: z.enum(EXPRESSIONS).optional().describe('The face for this line (default neutral).'),
+              gesture: z.enum(GESTURES).optional().describe('One acted gesture to open the line with. Leave out most of the time.'),
+              camera: z.object(CAMERA_MOVE).optional().describe('A camera move that starts with this line: a saved shot, or a composed one, as set_camera takes them.'),
+              cut_to: z.object(CAMERA_MOVE).optional().describe('A shot to cut to at once before this line, as a start for its camera move.'),
+              lighting: z.object({ setup: z.string().min(1).max(40), seconds: z.number().min(0).max(20).optional() }).optional().describe('A named lighting setup to fade to as this line begins.'),
+              sweep: z.object(SWEEP).optional().describe('A travelling spotlight that sets off as this line begins, as sweep_light takes it.'),
+              pause_after: z.number().min(0).max(10).optional().describe('Seconds of silence after this line, before the next.'),
+            }),
+          )
+          .min(1)
+          .max(30)
+          .describe('The lines, in order.'),
+        wait_for_reply: z.boolean().optional().describe('Wait for the person to answer and return it (default true).'),
+        wait_seconds: z.number().min(1).max(MAX_WAIT_SECONDS).optional().describe(`How long to wait for an answer (default ${DEFAULT_WAIT_SECONDS}).`),
+      },
+    },
+    async ({ beats, wait_for_reply, wait_seconds }, ctx) => {
+      try {
+        await hub.settled();
+        if (hub.hasUnheard) {
+          const more = await hub.listen(0, ctx.mcpReq.signal);
+          return text('NOT PERFORMED: the person was still talking, so the scene was not started. They said:\n' + withPanelNote(hub, heardOrSeen(hub, more, 0)));
+        }
+        // Everything is checked before the first word, so a scene does not stop half way on a misspelt shot.
+        for (const [i, beat] of beats.entries()) {
+          for (const move of [beat.cut_to, beat.camera]) {
+            const name = move?.shot?.trim().toLowerCase();
+            if (name && name !== 'close' && name !== 'wide' && !savedShot(name)) return text(`Line ${i + 1}: no shot called "${move!.shot}". There are: close, wide${savedShots().map((n) => `, ${n}`).join('')}.`, true);
+          }
+          if (beat.lighting && !lightingNamed(beat.lighting.setup.trim().toLowerCase())) return text(`Line ${i + 1}: no lighting called "${beat.lighting.setup}". There are: ${lightingNames().join(', ')}.`, true);
+        }
+        let interrupted = false;
+        let said = 0;
+        try {
+          for (const beat of beats) {
+            hub.performing(true);
+            if (beat.lighting) {
+              const name = beat.lighting.setup.trim().toLowerCase();
+              hub.setLighting(lightingNamed(name)!, Math.max(0.05, beat.lighting.seconds ?? 1.2), name);
+            }
+            if (beat.cut_to) {
+              const cut = pointCamera({ ...beat.cut_to, seconds: 0 });
+              if ('isError' in cut) return cut;
+            }
+            if (beat.camera) {
+              const moved = pointCamera(beat.camera);
+              if ('isError' in moved) return moved;
+            }
+            if (beat.sweep) {
+              const s = beat.sweep;
+              hub.stage({ op: 'sweep', sweep: { from: s.from_degrees ?? -70, to: s.to_degrees ?? 70, height: s.height_degrees ?? 20, seconds: s.seconds ?? 4, color: s.color, intensity: s.intensity, width: s.width_degrees, stay: s.stay } });
+            }
+            const outcome = await hub.speak(beat.text, beat.expression, ctx.mcpReq.signal, beat.gesture);
+            said++;
+            if (outcome.interrupted) {
+              interrupted = true;
+              break;
+            }
+            if (beat.pause_after) await new Promise((done) => setTimeout(done, beat.pause_after! * 1000));
+          }
+        } finally {
+          hub.performing(false);
+        }
+        if (wait_for_reply === false && !interrupted) {
+          hub.working();
+          return text(`Performed ${said} lines.`);
+        }
+        const seconds = wait_seconds ?? DEFAULT_WAIT_SECONDS;
+        const reply = await hub.listen(seconds * 1000, ctx.mcpReq.signal);
+        return text(withRole(hub, withPanelNote(hub, (interrupted ? `(Stopped after line ${said} of ${beats.length}.) ` : '') + heardOrSeen(hub, reply, seconds, interrupted))));
       } catch (err) {
         return failure(err);
       }
@@ -1184,12 +1323,110 @@ async function buildServer(hub: Hub): Promise<McpServer> {
   );
 
   server.registerTool(
+    'set_lighting',
+    {
+      title: 'Light the character',
+      description:
+        'Changes how the character is lit, by a named setup or by saying where the lamps go. Two setups come with the app: ' +
+        'studio (bright and even, for talking; what the app opens in) and intimate (a film close-up: a warm key well round to one ' +
+        'side, so the face has a lit side and a shaded one, little fill, one cool edge from behind, a dark room). To make another, ' +
+        'start from a setup and change what you like: the four lamps (key, the main light and the one that casts shadows; fill, ' +
+        'which lightens the shadows; rim and kicker, edges from behind), the room\'s even light, the exposure, and the colour behind ' +
+        'the character. A lamp is far away, so it has a direction, not a place: angle_degrees round the character from the front ' +
+        '(positive toward the viewer\'s right, past 90 is behind) and height_degrees above level. A key about 45 round and 35 up, ' +
+        'with a fill a quarter as strong, is the classic dramatic face; a fill half as strong is softer and more flattering. ' +
+        'Give save_as to keep a setup under a name; setups are remembered between sessions, and so is the one in use. The lights ' +
+        'fade from one setup to the next over `seconds`. The lamps stay where they are when the camera moves round, so a shot from ' +
+        'the other side shows the shaded cheek. With nothing given it lists the setups and describes the one in use. The tune ' +
+        'tool\'s key_light, fill_light, rim_light, room_light and exposure multiply whatever setup is on.',
+      inputSchema: {
+        setup: z.string().min(1).max(40).optional().describe('A setup to use, or to start from: studio, intimate, or one saved earlier. Left out, changes are made to the lighting in use.'),
+        key: LAMP.optional(),
+        fill: LAMP.optional(),
+        rim: LAMP.optional(),
+        kicker: LAMP.optional(),
+        room: z.number().min(0).max(4).optional().describe('The soft, even light from all round; 1 is the studio\'s. Less of it deepens every shadow.'),
+        exposure: z.number().min(0.2).max(3).optional().describe('Brightness of the whole picture; 1 is the studio\'s.'),
+        shadow_softness: z.number().min(0).max(4).optional().describe('How soft the edge of the shadow on the floor is; 1 is the studio\'s.'),
+        background: HEX.optional().describe('The colour behind the character, as #rrggbb. It is brightest in the middle and darkens toward the edges.'),
+        seconds: z.number().min(0).max(20).optional().describe('How long the fade to this lighting takes (default about a second). 0 cuts straight to it.'),
+        save_as: z.string().min(1).max(40).optional().describe('Keep this lighting under a name.'),
+      },
+    },
+    async ({ setup, key, fill, rim, kicker, room, exposure, shadow_softness, background, seconds, save_as }) => {
+      try {
+        const lamps = { key, fill, rim, kicker };
+        const changing = LAMPS.some((k) => lamps[k]) || room !== undefined || exposure !== undefined || shadow_softness !== undefined || background !== undefined;
+        const now = lightingNow();
+        if (!setup && !changing && !save_as)
+          return text(`Lighting setups: ${lightingNames().join(', ')}. In use: ${now?.name ?? (now ? 'one with no name' : 'studio')} (${describeLighting(now?.setup ?? BUILT_IN.studio)}).`);
+        const name = setup?.trim().toLowerCase();
+        const base = name ? lightingNamed(name) : (now?.setup ?? BUILT_IN.studio);
+        if (!base) return text(`No lighting called "${setup}". There are: ${lightingNames().join(', ')}.`, true);
+        const made: Lighting = { ...base, room: room ?? base.room, exposure: exposure ?? base.exposure, softness: shadow_softness ?? base.softness, background: background ?? base.background };
+        for (const k of LAMPS) {
+          const c = lamps[k];
+          made[k] = { color: c?.color ?? base[k].color, intensity: c?.intensity ?? base[k].intensity, angle: c?.angle_degrees ?? base[k].angle, height: c?.height_degrees ?? base[k].height };
+        }
+        const keep = save_as?.trim().toLowerCase();
+        if (keep && keep in BUILT_IN) return text(`${keep} comes with the app. Save it under another name.`, true);
+        hub.setLighting(made, seconds === undefined ? undefined : Math.max(0.05, seconds), keep ?? (changing ? undefined : name ?? now?.name));
+        if (keep) saveLighting(keep, made);
+        return text(`Lighting: ${keep ?? (changing ? 'changed' : name)}${keep ? ', saved' : ''}. ${describeLighting(made)}.`);
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'sweep_light',
+    {
+      title: 'Pass a spotlight across the face',
+      description:
+        'A narrow beam of light that crosses the character\'s face from one side to the other, its lamp travelling round the ' +
+        'character as it goes, so the face is dark, then lit from one edge, then wholly, then dark again: headlights passing a window, a door opening on a dark room, a searchlight. It is for a ' +
+        'moment in a scene, over whatever set_lighting has on, and shows best in a dark setup such as intimate. Say where the ' +
+        'lamp starts and ends, in degrees round the character from the front (positive toward the viewer\'s right), and how long ' +
+        'it takes. It fades up as it sets off and away as it arrives; with stay it holds where it ends, as a spotlight on the ' +
+        'face, until another sweep or off. It returns at once, so speak while it travels.',
+      inputSchema: {
+        from_degrees: z.number().min(-180).max(180).optional().describe('Where the lamp starts (default -70: from the viewer\'s left).'),
+        to_degrees: z.number().min(-180).max(180).optional().describe('Where it ends (default 70). The same as from_degrees for a spotlight that does not move.'),
+        height_degrees: z.number().min(-60).max(85).optional().describe('How far above the face the lamp is (default 20). Below level lights the face from underneath.'),
+        seconds: z.number().min(0.2).max(60).optional().describe('How long the pass takes (default 4).'),
+        color: HEX.optional().describe('The light\'s colour as #rrggbb (default a warm white).'),
+        intensity: z.number().min(0).max(30).optional().describe('How strong, on the same scale as the lamps of set_lighting (default 4: about one and a half times the studio key).'),
+        width_degrees: z.number().min(2).max(80).optional().describe('How wide the beam is (default 9: about the width of the face).'),
+        stay: z.boolean().optional().describe('Hold at the end until another sweep or off.'),
+        off: z.boolean().optional().describe('Fade out a light that stayed on.'),
+      },
+    },
+    async ({ from_degrees, to_degrees, height_degrees, seconds, color, intensity, width_degrees, stay, off }) => {
+      try {
+        if (off) {
+          hub.stage({ op: 'sweep' });
+          return text('Spotlight fading out.');
+        }
+        const from = from_degrees ?? -70;
+        const to = to_degrees ?? 70;
+        const time = seconds ?? 4;
+        hub.stage({ op: 'sweep', sweep: { from, to, height: height_degrees ?? 20, seconds: time, color, intensity, width: width_degrees, stay } });
+        return text(`Spotlight ${from === to ? `on the face from ${from} degrees` : `passing from ${from} to ${to} degrees`} over ${time} seconds${stay ? ', then staying on' : ''}.`);
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
+
+  server.registerTool(
     'set_backdrop',
     {
       title: 'Set the picture behind the character',
       description:
         'Fades in an image behind the character to set a scene, or clears it. The image is a file on this machine ' +
-        'that you made with your other tools, such as a Blender render or a generated picture. Wide images work best.',
+        'that you made with your other tools, such as a Blender render or a generated picture. Wide images work best. ' +
+        'For a plain colour behind the character instead of a picture, use set_lighting with background.',
       inputSchema: {
         file: z.string().optional().describe('Full path to a .png, .jpg or .webp file. Leave out to go back to the plain backdrop.'),
       },

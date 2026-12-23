@@ -62,31 +62,113 @@ scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 // The room gives soft, even bounce; the three lights below give the shape.
 scene.environmentIntensity = 0.45;
 
-// Portrait lighting, aimed at chest height on a standing character.
+// Lighting. The lamps are aimed at chest height on a standing character.
 const AIM = new THREE.Vector3(0, 1.3, 0);
-const studioLights: Array<[THREE.DirectionalLight, number]> = [];
+interface Lamp {
+  color: string;
+  intensity: number;
+  /** Degrees round the character from the front, positive toward the viewer's right; and degrees above level. */
+  angle: number;
+  height: number;
+}
+/** A lighting setup (see server/lighting.ts, which keeps the named ones). */
+interface Lighting {
+  key: Lamp;
+  fill: Lamp;
+  rim: Lamp;
+  kicker: Lamp;
+  room: number;
+  exposure: number;
+  softness: number;
+  background: string;
+}
+const LAMPS = ['key', 'fill', 'rim', 'kicker'] as const;
+// The studio's portrait light, which the app opens in: bright and even.
+// Key: warm, high and to one side, and the only light that casts shadows.
+// Fill: cool and dim from the other side, so shadows keep some colour.
+// Rim and kicker: bright edges from behind that lift the figure off the backdrop.
+const STUDIO: Lighting = {
+  key: { color: '#fff0dc', intensity: 2.6, angle: 32, height: 28 },
+  fill: { color: '#a9c4ff', intensity: 0.55, angle: -45, height: 2 },
+  rim: { color: '#bfd4ff', intensity: 2.4, angle: -145, height: 22 },
+  kicker: { color: '#ffd2a8', intensity: 1.4, angle: 137, height: 12 },
+  room: 1,
+  exposure: 1,
+  softness: 1,
+  background: '#36425c',
+};
+const LAMP_DISTANCE = 3.45;
+const lampWay = (lamp: Lamp, into: THREE.Vector3) => {
+  const a = THREE.MathUtils.degToRad(lamp.angle);
+  const h = THREE.MathUtils.degToRad(lamp.height);
+  return into.set(Math.sin(a) * Math.cos(h), Math.sin(h), Math.cos(a) * Math.cos(h));
+};
+const srgb = (hex: string): [number, number, number] => {
+  const n = /^#[0-9a-f]{6}$/i.test(hex) ? parseInt(hex.slice(1), 16) : 0x36425c;
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+};
+/** The lighting asked for, and the lighting as it is this frame on its way there. */
+let lightWant: Lighting = STUDIO;
+let lightRate = 2.5;
+let lightAt = 0;
+const lightNow = {
+  lamps: LAMPS.map((k) => ({ lamp: new THREE.DirectionalLight(STUDIO[k].color, STUDIO[k].intensity), color: new THREE.Color(STUDIO[k].color), intensity: STUDIO[k].intensity, way: lampWay(STUDIO[k], new THREE.Vector3()) })),
+  room: STUDIO.room,
+  exposure: STUDIO.exposure,
+  softness: STUDIO.softness,
+  background: srgb(STUDIO.background),
+  shown: '',
+};
+const lightColour = new THREE.Color();
+const lightWay = new THREE.Vector3();
+/** Where the key stands from the character's feet; it travels with the character. */
+const KEY_OFFSET = new THREE.Vector3();
+/** Changes the lighting, fading to it over `seconds` as when a scene's lights are brought down. */
+function setLighting(to: Lighting, seconds: number): void {
+  lightWant = to;
+  lightRate = 3 / Math.max(0.05, seconds);
+}
 /** Turns the studio's own lighting up or down: 1 is the portrait light, 0 leaves only a scene's lamps. */
 let studioLevel = 1;
 function setStudio(level: number): void {
   studioLevel = level;
   applyLighting();
 }
-/** Sets every light from the studio level and the lighting settings, which the tune tool changes live. */
+/** Sets every light from the lighting in use, the studio level and the lighting settings, which the tune tool changes live. */
 function applyLighting(): void {
-  studioLights.forEach(([l, full], i) => (l.intensity = full * studioLevel * (i === 0 ? T.key_light : i === 1 ? T.fill_light : T.rim_light)));
-  scene.environmentIntensity = 0.45 * studioLevel * T.room_light;
-  renderer.toneMappingExposure = EXPOSURE * T.exposure;
+  const now = performance.now() / 1000;
+  const k = lightAt ? 1 - Math.exp(-Math.min(0.1, now - lightAt) * lightRate) : 1;
+  lightAt = now;
+  const n = lightNow;
+  n.lamps.forEach((l, i) => {
+    const want = lightWant[LAMPS[i]];
+    l.color.lerp(lightColour.set(want.color), k);
+    l.intensity += (want.intensity - l.intensity) * k;
+    l.way.lerp(lampWay(want, lightWay), k).normalize();
+    l.lamp.color.copy(l.color);
+    l.lamp.intensity = l.intensity * studioLevel * (i === 0 ? T.key_light : i === 1 ? T.fill_light : T.rim_light);
+    l.lamp.position.copy(l.way).multiplyScalar(LAMP_DISTANCE).add(AIM);
+    if (i === 0) KEY_OFFSET.copy(l.lamp.position);
+  });
+  n.room += (lightWant.room - n.room) * k;
+  n.exposure += (lightWant.exposure - n.exposure) * k;
+  n.softness += (lightWant.softness - n.softness) * k;
+  // The room gives soft, even bounce; the lamps give the shape.
+  scene.environmentIntensity = 0.45 * n.room * studioLevel * T.room_light;
+  renderer.toneMappingExposure = EXPOSURE * n.exposure * T.exposure;
+  n.lamps[0].lamp.shadow.radius = 4 * n.softness;
+  // The colour behind the character: brightest in the middle, falling away to the edges.
+  const want = srgb(lightWant.background);
+  n.background = n.background.map((v, i) => v + (want[i] - v) * k) as [number, number, number];
+  const tone = (f: number) => `rgb(${n.background.map((v) => Math.round(v * f)).join(' ')})`;
+  const ground = `radial-gradient(ellipse at 50% 38%, ${tone(1)} 0%, ${tone(0.57)} 55%, ${tone(0.31)} 100%)`;
+  if (ground !== n.shown) document.documentElement.style.setProperty('--ground', (n.shown = ground));
 }
-function light(color: number, intensity: number, x: number, y: number, z: number): THREE.DirectionalLight {
-  const l = new THREE.DirectionalLight(color, intensity);
-  studioLights.push([l, intensity]);
-  l.position.set(x, y, z);
-  l.target.position.copy(AIM);
-  scene.add(l, l.target);
-  return l;
+for (const l of lightNow.lamps) {
+  l.lamp.target.position.copy(AIM);
+  scene.add(l.lamp, l.lamp.target);
 }
-// Key: warm, high and to one side, and the only light that casts shadows.
-const key = light(0xfff0dc, 2.6, 1.6, 2.9, 2.6);
+const key = lightNow.lamps[0].lamp;
 key.castShadow = true;
 key.shadow.mapSize.set(2048, 2048);
 key.shadow.camera.left = key.shadow.camera.bottom = -1.6;
@@ -101,15 +183,71 @@ const floor = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.ShadowMa
 floor.rotation.x = -Math.PI / 2;
 floor.receiveShadow = true;
 scene.add(floor);
-const KEY_OFFSET = key.position.clone();
-// Fill: cool and dim from the other side, so shadows keep some colour.
-light(0xa9c4ff, 0.55, -2.2, 1.4, 2.2);
-// Rims: bright edges from behind that lift the figure off the backdrop.
-light(0xbfd4ff, 2.4, -1.8, 2.6, -2.6);
-light(0xffd2a8, 1.4, 2.2, 2.0, -2.4);
 
 const EXPOSURE = renderer.toneMappingExposure;
 applyLighting();
+
+// A spotlight that travels: a narrow beam on the face whose lamp moves round the character, so the light rakes across
+// the face from one side to the other, like headlights passing a window. For a moment in a scene, not for leaving on.
+interface Sweep {
+  from: number;
+  to: number;
+  height: number;
+  seconds: number;
+  color: string;
+  intensity: number;
+  width: number;
+  /** Stay on at the end, where it stopped, until another sweep or `off`. */
+  stay: boolean;
+}
+const spot = new THREE.SpotLight(0xffffff, 0, 0, 0.2, 0.7, 2);
+spot.castShadow = true;
+spot.shadow.mapSize.set(1024, 1024);
+spot.shadow.bias = -0.0004;
+spot.shadow.normalBias = 0.02;
+spot.visible = false;
+scene.add(spot, spot.target);
+let sweep: (Sweep & { began: number; ending: number }) | undefined;
+const SPOT_DISTANCE = 3;
+/** How far to either side of the face a passing beam starts and ends, in metres. */
+const SWEEP_REACH = 0.3;
+function startSweep(to: Sweep | undefined): void {
+  const now = performance.now() / 1000;
+  // Turned off, a light that stayed on fades out instead of vanishing.
+  if (!to) return void (sweep && (sweep.ending = sweep.ending || now));
+  sweep = { ...to, began: now, ending: 0 };
+  spot.color.set(to.color);
+  spot.angle = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(to.width, 2, 80) / 2);
+  spot.visible = true;
+}
+const spotWay = new THREE.Vector3();
+/** Moves the travelling spotlight. `head` is where the face is and `facing` the way the character is turned. */
+function updateSweep(head: THREE.Vector3, facing: number): void {
+  if (!sweep) return;
+  const now = performance.now() / 1000;
+  const t = Math.min(1, (now - sweep.began) / Math.max(0.05, sweep.seconds));
+  // Sets off and arrives gently.
+  const u = t * t * t * (t * (t * 6 - 15) + 10);
+  const a = facing + THREE.MathUtils.degToRad(sweep.from + (sweep.to - sweep.from) * u);
+  const h = THREE.MathUtils.degToRad(sweep.height);
+  spotWay.set(Math.sin(a) * Math.cos(h), Math.sin(h), Math.cos(a) * Math.cos(h));
+  // The beam itself crosses the face: it starts beside the head on the side the lamp starts, and ends beside it on the
+  // other, so the face is dark, then lit from one edge, then wholly, then dark again. A lamp that stays put stays on the face.
+  const across = Math.sign(sweep.from - sweep.to) * (1 - 2 * u) * SWEEP_REACH;
+  spot.target.position.set(head.x + Math.cos(facing) * across, head.y, head.z - Math.sin(facing) * across);
+  spot.position.copy(spot.target.position).addScaledVector(spotWay, SPOT_DISTANCE);
+  // It comes up as it sets off and, unless it stays, dies away as it arrives.
+  const edge = Math.min(1.5, sweep.seconds * 0.2);
+  let level = Math.min(1, (now - sweep.began) / edge);
+  if (!sweep.stay) level = Math.min(level, (sweep.began + sweep.seconds - now) / edge);
+  if (sweep.ending) level = Math.min(level, 1 - (now - sweep.ending) / 0.8);
+  // A spotlight's strength falls away with distance; this keeps `intensity` on the same scale as the other lamps'.
+  spot.intensity = Math.max(0, level) * sweep.intensity * SPOT_DISTANCE * SPOT_DISTANCE;
+  if (level <= 0 && now > sweep.began + edge) {
+    sweep = undefined;
+    spot.visible = false;
+  }
+}
 
 const camera = new THREE.PerspectiveCamera(28, 1, 0.01, 1000);
 
@@ -152,6 +290,9 @@ let composed: Composed | undefined;
 let composedBy = 0;
 /** How long the move to the shot now asked for should take, in seconds; 0 leaves it to the usual pace. */
 let moveSeconds = 0;
+/** A move with a time asked for: when it set off, and the view it set off from. It runs the whole time, starting and stopping gently. */
+let moveBegan = 0;
+const moveFrom = { center: new THREE.Vector3(), radius: 0, yaw: 0, pitch: 0 };
 const subjectAt = new THREE.Vector3();
 
 /** Where a composed shot looks and how much it takes in, or false when its subject is not there. */
@@ -276,11 +417,23 @@ function updateCamera(dt: number, snap = false): void {
   // for is all but there when the time is up.
   const rate = moveSeconds > 0 ? 3.5 / moveSeconds : wanted.radius > view.radius ? T.camera_pull_back_rate : T.camera_push_in_rate;
   const k = snap ? 1 : 1 - Math.exp(-dt * rate);
-  view.center.lerp(wanted.center, k);
-  view.radius += (wanted.radius - view.radius) * k;
-  // Round the short way.
-  view.yaw += Math.atan2(Math.sin(wanted.yaw - view.yaw), Math.cos(wanted.yaw - view.yaw)) * k;
-  view.pitch += (wanted.pitch - view.pitch) * k;
+  const through = moveSeconds > 0.1 && !snap ? (performance.now() / 1000 - moveBegan) / moveSeconds : 1;
+  if (through < 1) {
+    // A timed move is a camera move in a film: it takes the whole time, easing away from where it was and easing in
+    // to where it is going. Chasing the new shot instead covers most of the way in the first moments and reads as a cut.
+    const u = through * through * through * (through * (through * 6 - 15) + 10);
+    view.center.copy(moveFrom.center).lerp(wanted.center, u);
+    // The size of the picture changes by the same proportion each moment, which is what a steady move in looks like.
+    view.radius = moveFrom.radius * (wanted.radius / moveFrom.radius) ** u;
+    view.yaw = moveFrom.yaw + Math.atan2(Math.sin(wanted.yaw - moveFrom.yaw), Math.cos(wanted.yaw - moveFrom.yaw)) * u;
+    view.pitch = moveFrom.pitch + (wanted.pitch - moveFrom.pitch) * u;
+  } else {
+    view.center.lerp(wanted.center, k);
+    view.radius += (wanted.radius - view.radius) * k;
+    // Round the short way.
+    view.yaw += Math.atan2(Math.sin(wanted.yaw - view.yaw), Math.cos(wanted.yaw - view.yaw)) * k;
+    view.pitch += (wanted.pitch - view.pitch) * k;
+  }
   const dist = distanceFor(view.radius);
   const level = Math.cos(view.pitch) * dist;
   camera.position.set(view.center.x + Math.sin(view.yaw) * level, Math.max(0.05, view.center.y + Math.sin(view.pitch) * dist), view.center.z + Math.cos(view.yaw) * level);
@@ -508,6 +661,11 @@ function handleStage(msg: Record<string, unknown>): void {
     if (floor) wideUntil = now + 4.5;
   } else if (msg.op === 'camera') {
     moveSeconds = num(msg.seconds, 0);
+    moveBegan = performance.now() / 1000;
+    moveFrom.center.copy(view.center);
+    moveFrom.radius = view.radius;
+    moveFrom.yaw = view.yaw;
+    moveFrom.pitch = view.pitch;
     wideUntil = 0;
     const c = msg.compose as Record<string, unknown> | undefined;
     if (c && typeof c === 'object') {
@@ -595,6 +753,20 @@ function handleStage(msg: Record<string, unknown>): void {
     stage.stopSound(str(msg.name, 'all'));
   } else if (msg.op === 'backdrop') {
     stage.setBackdrop(ours ? url : null);
+  } else if (msg.op === 'performing') {
+    // Renewed with every line; it lapses by itself if the scene never says it has ended.
+    performingUntil = msg.on ? clock.elapsedTime + 40 : 0;
+  } else if (msg.op === 'sweep') {
+    const s = msg.sweep as Partial<Sweep> | undefined;
+    startSweep(
+      s && typeof s === 'object'
+        ? { from: num(s.from, -70), to: num(s.to, 70), height: num(s.height, 20), seconds: num(s.seconds, 4), color: typeof s.color === 'string' && /^#[0-9a-f]{6}$/i.test(s.color) ? s.color : '#fff4e0', intensity: num(s.intensity, 4), width: num(s.width, 9), stay: s.stay === true }
+        : undefined,
+    );
+  } else if (msg.op === 'lighting') {
+    const s = msg.setup as Lighting | undefined;
+    const lamp = (l: Lamp | undefined) => Boolean(l) && typeof l!.color === 'string' && [l!.intensity, l!.angle, l!.height].every(Number.isFinite);
+    if (s && LAMPS.every((k) => lamp(s[k])) && [s.room, s.exposure, s.softness].every(Number.isFinite) && typeof s.background === 'string') setLighting(s, num(msg.seconds, 1.2));
   }
 }
 
@@ -853,6 +1025,8 @@ const STATE_LABEL: Record<AvatarState, string> = {
 
 /** True when the agent has said it is going off to work, so the wait is known to be a long one. */
 let longWork = false;
+/** Until when a scripted scene is playing: the gaps between its lines are part of it, so nothing shows the character as thinking. */
+let performingUntil = 0;
 
 function setState(next: AvatarState): void {
   if (next !== 'thinking') longWork = false;
@@ -1308,9 +1482,10 @@ renderer.setAnimationLoop(() => {
     // The face thinks at once: a raised brow and a look up suit even a quick reply. The hand to the chin
     // and the bubble wait until the thinking is known or seen to be long; on a quick reply they would be
     // a one-second flicker of a pose, there and gone.
-    const busy = state === 'thinking' && !speaker.playing;
+    const busy = state === 'thinking' && !speaker.playing && clock.elapsedTime >= performingUntil;
     if (!busy) busySince = clock.elapsedTime;
     const pondering = busy && (longWork || clock.elapsedTime - busySince > PONDER_AFTER_SECONDS);
+    face.setCues(speaker.cues, speaker.clock);
     avatar.setLayer('face', face.update(clock.elapsedTime, dt, speaker.playing, speaker.level, busy));
     avatar.setHeadMotion(face.headEnergy, face.headNod, face.headYaw);
     face.setHeadDrift(avatar.headDriftYaw, avatar.headDriftPitch);
@@ -1334,8 +1509,10 @@ renderer.setAnimationLoop(() => {
       key.target.position.copy(avatar.root.position).add(AIM);
     }
     avatar.body.setThinking(pondering, true);
+    avatar.body.setCues(speaker.cues, speaker.clock);
     avatar.update(clock.elapsedTime, dt);
     thought.update(clock.elapsedTime, dt, pondering, true, avatar.headPosition(headAt), avatar.height);
+    updateSweep(avatar.headPosition(headAt), avatar.root.rotation.y);
     updateCamera(dt);
   }
   company.update(clock.elapsedTime, dt);

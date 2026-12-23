@@ -21,3 +21,4 @@ character-tuning/
 # Key for OpenRouter, used by tools on this computer only
 .openrouter.env
 shots.json
+lighting.json
