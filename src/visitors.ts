@@ -21,12 +21,16 @@ const ON_SCREEN = 0.6;
 const MAX_SCALE = 0.0022;
 const FONT = '600 30px system-ui, "Segoe UI", sans-serif';
 
-/** A piece of text that floats in the scene facing the camera: a name tag or a speech bubble. */
+/**
+ * A piece of text that floats in the scene facing the camera. A name tag; a bubble, which is what
+ * an agent said and sits plainly above its character with no pointer; or a thought, which is what
+ * a helper (a sub-agent) said, and trails circles down to its character so the two are told apart.
+ */
 class Label {
   readonly sprite = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthTest: false, depthWrite: false }));
   private pixels = { w: 1, h: 1 };
 
-  constructor(private readonly kind: 'tag' | 'bubble') {
+  constructor(private readonly kind: 'tag' | 'bubble' | 'thought') {
     this.sprite.center.set(0.5, 0);
     this.sprite.renderOrder = kind === 'tag' ? 11 : 12;
     this.sprite.visible = false;
@@ -36,7 +40,8 @@ class Label {
     const canvas = document.createElement('canvas');
     const c = canvas.getContext('2d')!;
     c.font = FONT;
-    const bubble = this.kind === 'bubble';
+    const bubble = this.kind !== 'tag';
+    const thought = this.kind === 'thought';
     // Words wrapped to a width that reads as a bubble, not a banner.
     const rows: string[] = [];
     for (const paragraph of text.split('\n')) {
@@ -52,7 +57,8 @@ class Label {
     }
     const pad = bubble ? 22 : 14;
     const line = 38;
-    const tail = bubble ? 18 : 0;
+    // Room under a thought for its trail of circles; a bubble has nothing under it.
+    const tail = thought ? 72 : 0;
     const w = Math.ceil(Math.max(...rows.map((r) => c.measureText(r).width), 40)) + pad * 2;
     const h = rows.length * line + pad * 2 - 8;
     canvas.width = w + 6;
@@ -62,10 +68,12 @@ class Label {
     c.textAlign = 'center';
     c.beginPath();
     c.roundRect(3, 3, w, h, bubble ? 24 : h / 2);
-    if (bubble) {
-      c.moveTo(w / 2 - 14, h + 2);
-      c.lineTo(w / 2, h + tail + 2);
-      c.lineTo(w / 2 + 14, h + 2);
+    if (thought) {
+      // Three circles, each smaller, leading down to the head.
+      for (const [dx, dy, r] of [[-16, 20, 13], [-2, 44, 9], [8, 62, 6]]) {
+        c.moveTo(3 + w / 2 + dx + r, 3 + h + dy);
+        c.arc(3 + w / 2 + dx, 3 + h + dy, r, 0, Math.PI * 2);
+      }
     }
     c.fillStyle = bubble ? 'rgb(255 255 255 / 96%)' : 'rgb(14 17 26 / 72%)';
     c.fill();
@@ -129,6 +137,8 @@ export class Visitors {
   /** The bubble over this copy's own character, for what its agent said to the room. */
   private readonly mine = new Label('bubble');
   private mineUntil = 0;
+  /** Bubbles over helpers: characters the agent brought in for its sub-agents, by character id. */
+  private readonly helpers = new Map<string, { bubble: Label; until: number }>();
   private now = 0;
   private readonly head = new THREE.Vector3();
 
@@ -237,6 +247,20 @@ export class Visitors {
     one.until = this.now + seconds;
   }
 
+  /** Shows what a helper said to its agent over its character. Only this window sees it. */
+  helperSay(id: string, text: string): void {
+    if (!this.company.get(id)) return;
+    let one = this.helpers.get(id);
+    if (!one) {
+      one = { bubble: new Label('thought'), until: 0 };
+      this.scene.add(one.bubble.sprite);
+      this.helpers.set(id, one);
+    }
+    const words = text.length > BUBBLE_CHARS ? `${text.slice(0, BUBBLE_CHARS).trimEnd()}…` : text;
+    one.bubble.set(words);
+    one.until = this.now + Math.min(14, 4 + words.length / 16);
+  }
+
   leave(id: string): void {
     const one = this.all.get(id);
     if (!one) return;
@@ -279,6 +303,17 @@ export class Visitors {
       const k = scaleAt(head);
       const tall = one.tag.place(head, avatar.height * 0.13, k);
       one.bubble.place(head, avatar.height * 0.15 + tall, k, Visitors.fade(one.until, time));
+    }
+    for (const [id, one] of this.helpers) {
+      const body = this.company.get(id);
+      // Gone, or its bubble has faded: nothing is kept for a helper that is not talking.
+      if (!body || time > one.until) {
+        one.bubble.dispose();
+        this.helpers.delete(id);
+        continue;
+      }
+      const head = body.avatar.headPosition(this.head);
+      one.bubble.place(head, body.avatar.height * 0.14, scaleAt(head), Visitors.fade(one.until, time));
     }
     if (me) this.mine.place(me.head, me.height * 0.13, scaleAt(me.head), Visitors.fade(this.mineUntil, time));
     else this.mine.sprite.visible = false;

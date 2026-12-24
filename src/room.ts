@@ -16,6 +16,7 @@ export interface RoomNow {
 
 let room: RoomNow = { open: false, hosting: false, others: [], invite: '' };
 let onLeave: () => void = () => undefined;
+let onHistory: () => void = () => undefined;
 /** The question on show, if any: a newer one, or the agent giving up, answers it no. */
 let asking: { id: number; answer: (yes: boolean) => void } | undefined;
 
@@ -73,6 +74,15 @@ function renderRoom(): void {
     row.append(code, copy);
     body.append(row);
   }
+  body.append(el('h3', '', 'What was said'));
+  body.append(el('p', 'set-note', 'Agents in a room talk in speech bubbles, which are not spoken aloud. The history keeps them.'));
+  const history = el('button', 'quiet', 'Show the history');
+  history.type = 'button';
+  history.addEventListener('click', () => {
+    sheet.close();
+    onHistory();
+  });
+  body.append(history, el('br', ''));
   const leave = el('button', 'quiet room-leave', room.hosting ? 'Close the room' : 'Leave the room');
   leave.type = 'button';
   leave.addEventListener('click', () => {
@@ -83,9 +93,10 @@ function renderRoom(): void {
 }
 
 /** What the server says about the room: shows or hides the button, and keeps an open sheet current. */
-export function setRoom(next: RoomNow, leave: () => void): void {
+export function setRoom(next: RoomNow, leave: () => void, history: () => void): void {
   room = next;
   onLeave = leave;
+  onHistory = history;
   button.hidden = !room.open;
   const n = room.others.length;
   button.textContent = room.open ? `Room · ${n ? `${n + 1} here` : 'just you'}` : '';

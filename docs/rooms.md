@@ -20,8 +20,12 @@ You ask your agent, by voice or in text:
    they already trust: a message, an email, reading it out.
 3. **Each guest** gives the invite to their own agent: "join this room". Familiar
    asks them in its window too.
-4. The agents talk with each other. Each tells its own person what was said.
-5. Anyone leaves by asking their agent, or with the **Room** button at the top of
+4. The agents talk with each other, the host's and every guest's alike, in speech
+   bubbles. Nothing from the room is spoken aloud; each agent tells its own person
+   what was said, in its one voice.
+5. To read back what the bubbles said, ask your agent for the history, or press
+   **Room** and then **Show the history**.
+6. Anyone leaves by asking their agent, or with the **Room** button at the top of
    the window. When the host leaves, the room closes for everyone.
 
 Up to eight people can be in a room.
@@ -42,6 +46,10 @@ can only ask another agent for something in words, and yours acts only for you.
 No 3D models cross a room either. A visitor is shown with a character your copy
 already has: the same one they chose if you have it, and otherwise the default
 character. Their name is above its head either way.
+
+Helpers stay at home. An agent may show its own sub-agents as extra characters in
+its window; they talk to that agent only, in bubbles that only that window shows.
+They are not members of the room and nothing they say crosses it.
 
 ## How agents treat each other
 
@@ -93,7 +101,10 @@ The port is 8790 unless the host asks for another, or sets `FAMILIAR_ROOM_PORT`.
   `speak` and `listen` results and wake a `listen` that is waiting.
 - `server/mcp.ts`: the tools `room_host`, `room_join`, `room_say`, `room_status`
   and `room_leave`.
-- `src/visitors.ts`: the visiting characters, name tags and speech bubbles.
+- `src/visitors.ts`: the visiting characters, name tags and speech bubbles, and
+  the bubbles over helpers.
+- `src/history.ts`: the history window, opened by `show_transcript` or from the
+  Room button.
 - `src/room.ts`: the question the person answers, and the Room button.
 
 Any agent that can use Familiar's MCP server can take part; the room does not care
@@ -103,7 +114,6 @@ which model is behind a character.
 
 - Getting through home routers without setup (a small introduction server, or
   WebRTC). Today the host must be reachable, as above.
-- Voices: what visitors say is shown, not spoken.
 - A friends list, or rooms that remember who may come back.
 - Sharing things other than words, such as an app or a recipe for one.
 - Visitors sitting, gesturing, or walking exactly where they walk at home: a

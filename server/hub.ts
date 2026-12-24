@@ -56,10 +56,10 @@ export type AvatarState = 'idle' | 'listening' | 'thinking' | 'speaking';
  * reported, that changed in the window, or that another person's agent said in the room.
  */
 export interface PersonEvent {
-  kind: 'said' | 'seen' | 'game' | 'window' | 'room';
+  kind: 'said' | 'seen' | 'game' | 'window' | 'room' | 'helper';
   text: string;
   at: number;
-  /** For a report: the name of the game or app it came from. For the room: the name of who said it. */
+  /** For a report: the name of the game or app it came from. For the room: the name of who said it. For a helper: its character's name. */
   from?: string;
 }
 
@@ -87,7 +87,14 @@ export interface TranscriptLine {
   /** Its number, counted from the first line since the app opened. */
   n: number;
   at: number;
-  who: 'person' | 'character';
+  /**
+   * person and character are the spoken conversation. The rest was shown in a speech bubble and
+   * not spoken: room is another person's agent, to-room is this copy's own agent speaking to the
+   * room, and helper is a sub-agent shown as a character here.
+   */
+  who: 'person' | 'character' | 'room' | 'to-room' | 'helper';
+  /** For room, the name of the person whose agent it was; for helper, its character's name. */
+  from?: string;
   text: string;
   /** For the character: the person cut in before the line was finished. */
   interrupted: boolean;
@@ -227,6 +234,9 @@ export class Hub {
           const answer = this.asks.get(msg.id);
           this.asks.delete(msg.id);
           answer?.(msg.yes === true);
+        } else if (msg.type === 'history-ask') {
+          // The person's own button: the last hour, whatever the agent is doing.
+          this.showTranscript(60);
         } else if (msg.type === 'room-leave') {
           // The person's own button: it works whatever the agent is doing.
           if (this.room.leave()) {
@@ -669,6 +679,7 @@ export class Hub {
     said: (member, text) => {
       this.send({ type: 'stage', op: 'visitor-say', id: member.id, text });
       this.record('room', text, member.name);
+      this.remember('room', text, false, member.name);
       this.nudge();
     },
     moved: (member) => this.send({ type: 'stage', op: 'visitor-move', id: member.id, x: member.x, z: member.z }),
@@ -701,6 +712,28 @@ export class Hub {
   /** Shows this copy's own words to the room over its own character, so the person sees what was sent. */
   showSaid(text: string): void {
     this.send({ type: 'stage', op: 'visitor-say', id: 'me', text });
+    this.remember('to-room', text);
+  }
+
+  /**
+   * A sub-agent shown as a character here says something to the agent that started it. It shows
+   * as a speech bubble over that character in this window only, is not spoken, and does not go to
+   * a room: a helper talks to its own agent and to no one else.
+   */
+  helperSay(id: string, name: string, text: string): void {
+    this.requireOpenPage();
+    this.send({ type: 'stage', op: 'company-say', id, text });
+    this.record('helper', text, name);
+    this.remember('helper', text, false, name);
+    this.nudge();
+  }
+
+  /** Opens the history of what was said and shown, in the window, for the person to read. */
+  showTranscript(minutes: number): number {
+    this.requireOpenPage();
+    const { lines } = this.transcript(minutes);
+    this.send({ type: 'history', minutes, me: this.room.open ? this.room.myName : '', lines });
+    return lines.length;
   }
 
   /** Something has happened that the agent should hear of now: a listen that is waiting returns. */
@@ -905,7 +938,8 @@ export class Hub {
   }
 
   /**
-   * The conversation so far: what the person said and what the character said aloud, oldest first.
+   * The conversation so far: what the person said, what the character said aloud, and what was
+   * shown in speech bubbles (the room, and helpers), oldest first.
    * Kept in memory only, never written anywhere, and gone when the app closes. The oldest lines
    * make room for the newest: at most TRANSCRIPT_LINES lines and TRANSCRIPT_CHARS characters,
    * which is a couple of hours of talk in well under a megabyte.
@@ -914,8 +948,8 @@ export class Hub {
   private saidChars = 0;
   private saidCount = 0;
 
-  private remember(who: TranscriptLine['who'], text: string, interrupted = false): void {
-    this.said.push({ n: ++this.saidCount, at: Date.now(), who, text, interrupted });
+  private remember(who: TranscriptLine['who'], text: string, interrupted = false, from?: string): void {
+    this.said.push({ n: ++this.saidCount, at: Date.now(), who, from, text, interrupted });
     this.saidChars += text.length;
     while (this.said.length > 1 && (this.said.length > TRANSCRIPT_LINES || this.saidChars > TRANSCRIPT_CHARS)) {
       this.saidChars -= this.said.shift()!.text.length;

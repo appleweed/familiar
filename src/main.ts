@@ -19,6 +19,7 @@ import { DEFAULT_CHARACTER, EXTRAS, type Listed } from './characters';
 import { GESTURES, type Gesture } from './gestures';
 import { ThoughtBubble } from './thought';
 import { ask, cancelAsk, setRoom } from './room';
+import { showHistory } from './history';
 import { Visitors, type VisitorNews } from './visitors';
 import { Speaker } from './speech';
 import { T, applyTune, boneOffsets, resetTuning } from './tuning';
@@ -704,7 +705,7 @@ function handleStage(msg: Record<string, unknown>): void {
   } else if (msg.op === 'room') {
     inRoom = msg.open === true;
     const others = Array.isArray(msg.others) ? msg.others.map(String) : [];
-    setRoom({ open: inRoom, hosting: msg.hosting === true, others, invite: str(msg.invite) }, () => sendLink({ type: 'room-leave' }));
+    setRoom({ open: inRoom, hosting: msg.hosting === true, others, invite: str(msg.invite) }, () => sendLink({ type: 'room-leave' }), () => sendLink({ type: 'history-ask' }));
     if (!inRoom) visitors.clear();
     atSent = '';
   } else if (msg.op === 'visitor' && str(msg.id)) {
@@ -725,6 +726,10 @@ function handleStage(msg: Record<string, unknown>): void {
     if (msg.id !== 'me' && shot === 'close' && !composed) wideUntil = now + 6;
   } else if (msg.op === 'visitor-move') {
     visitors.move(str(msg.id), num(msg.x, 0), num(msg.z, 0));
+  } else if (msg.op === 'company-say') {
+    visitors.helperSay(str(msg.id), str(msg.text));
+    // A helper is talking: show the room, so it is plain who.
+    if (shot === 'close' && !composed) wideUntil = now + 6;
   } else if (msg.op === 'company') {
     void directCompanion(msg);
   } else if (msg.op === 'company-leave') {
@@ -1356,6 +1361,9 @@ function connectLink(): void {
       const words = msg as Record<string, unknown>;
       const say = (v: unknown) => (typeof v === 'string' ? v.slice(0, 600) : '');
       ask(id, say(msg.title) || 'A question', say(msg.text), say(words.yes) || 'Yes', (yes) => sendLink({ type: 'answered', id, yes }));
+    } else if (msg.type === 'history') {
+      const more = msg as { lines?: unknown; me?: unknown };
+      showHistory(more.lines, typeof more.me === 'string' ? more.me : '', available.find((c) => c.id === characterSelect.value)?.name ?? 'Character', () => sendLink({ type: 'history-ask' }));
     } else if (msg.type === 'ask-cancel' && typeof msg.id === 'number') {
       cancelAsk(msg.id);
     } else if (msg.type === 'stage') {
