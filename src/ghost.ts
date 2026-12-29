@@ -49,6 +49,18 @@ export class Ghost {
     }
     this.bottom = low - 0.05;
     this.top = high + 0.18;
+    // Tall hair can stand well above the highest bone: take the posed meshes' own tops where they reach higher.
+    const bounds = new THREE.Box3();
+    root.traverse((o) => {
+      const mesh = o as THREE.SkinnedMesh;
+      if (!mesh.isMesh || !mesh.visible) return;
+      if (mesh.isSkinnedMesh) {
+        mesh.computeBoundingBox();
+        if (mesh.boundingBox) bounds.copy(mesh.boundingBox).applyMatrix4(mesh.matrixWorld);
+      } else bounds.setFromObject(mesh);
+      // A box far above the skeleton is a mesh that is not posed yet, not hair.
+      if (bounds.max.y > this.top - 0.03 && bounds.max.y < high + 1) this.top = bounds.max.y + 0.03;
+    });
 
     const meshes: THREE.Mesh[] = [];
     root.traverse((o) => {

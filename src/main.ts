@@ -1592,5 +1592,7 @@ void Promise.all([listCharacters(), settings.load()]).then(() => {
   void loading.finally(() => {
     setLoading(false);
     if (autostart) start();
+    // Started, the dock comes back with the microphone button; not started, with Start, so there is a way on.
+    document.documentElement.classList.remove('autostart');
   });
 });

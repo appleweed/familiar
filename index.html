@@ -312,7 +312,12 @@
         .popup.open { animation: none; }
         .popup-body > *, .popup.open .popup-body > * { opacity: 1; animation: none; }
       }
+      /* The desktop app starts by itself: its Start button never shows, not even while the character loads. */
+      html.autostart #dock { visibility: hidden; }
     </style>
+    <script>
+      if (new URLSearchParams(location.search).get('autostart') === '1') document.documentElement.classList.add('autostart');
+    </script>
   </head>
   <body>
     <div id="backdrop" aria-hidden="true"></div>
