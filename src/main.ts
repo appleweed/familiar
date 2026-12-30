@@ -1309,6 +1309,7 @@ function handleSpeak(id: number, text: string, expression: Expression, gesture?:
       type: 'spoke',
       id,
       interrupted: result.interrupted,
+      heard: result.heard,
       firstAudioMs: result.firstAudioMs ?? undefined,
       error: result.silentPreview ? `No audio was produced: ${result.error}` : undefined,
     });

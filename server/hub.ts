@@ -98,6 +98,8 @@ export interface TranscriptLine {
   text: string;
   /** For the character: the person cut in before the line was finished. */
   interrupted: boolean;
+  /** When interrupted and the place is known: the part of the line that was said. */
+  heard?: string;
 }
 /**
  * How long a finished phrase is held before it counts as the end of the person's turn, on top of
@@ -129,6 +131,46 @@ const TRANSCRIPT_CHARS = 200_000;
 
 export interface SpeakOutcome {
   interrupted: boolean;
+  /** When interrupted and the place is known: the part of the line the person heard, and the part left unsaid. */
+  cut?: { heard: string; unsaid: string };
+}
+
+/**
+ * Where in `line` the voice had got to, given the text it had sounded by then. The voice may have
+ * rewritten the line (numbers spelled out), so the two are matched on their letters and digits:
+ * as far as they agree from the start, and otherwise on the last few words heard. The place is
+ * moved back to the end of the last whole word. Undefined when it cannot be found.
+ */
+export function cutPoint(line: string, sounded: string): { heard: string; unsaid: string } | undefined {
+  const keep = (c: string) => /[\p{L}\p{N}]/u.test(c);
+  const at: number[] = [];
+  let plain = '';
+  [...line].reduce((i, c) => {
+    if (keep(c)) {
+      plain += c.toLowerCase();
+      at.push(i + c.length);
+    }
+    return i + c.length;
+  }, 0);
+  const got = [...sounded].filter(keep).join('').toLowerCase();
+  if (!plain.length) return undefined;
+  let n = 0;
+  while (n < got.length && n < plain.length && plain[n] === got[n]) n++;
+  if (n < got.length) {
+    // They part company before the end: look for the tail of what was heard further on.
+    const tail = got.slice(-12);
+    const found = tail.length >= 6 ? plain.indexOf(tail, Math.max(0, n - tail.length)) : -1;
+    if (found >= 0) n = found + tail.length;
+    else if (n < got.length * 0.8) return undefined;
+  }
+  let end = n ? at[n - 1] : 0;
+  // Part-way through a word counts as not having said it.
+  if (end < line.length && keep(line[end])) {
+    while (end > 0 && !/\s/.test(line[end - 1])) end--;
+  }
+  // Closing punctuation belongs with the word before it.
+  while (end > 0 && end < line.length && /[^\s\p{L}\p{N}]/u.test(line[end]) && !/\s/.test(line[end - 1])) end++;
+  return { heard: line.slice(0, end).trim(), unsaid: line.slice(end).trim() };
 }
 
 /** WebSocket close code sent to a tab that a newer tab has replaced. Mirrored in src/main.ts. */
@@ -203,7 +245,7 @@ export class Hub {
 
       ws.on('message', (raw) => {
         let msg: {
-          type?: string; text?: string; id?: number; interrupted?: boolean; error?: string; muted?: boolean;
+          type?: string; text?: string; id?: number; interrupted?: boolean; heard?: string; error?: string; muted?: boolean;
           quietMs?: number; firstAudioMs?: number; side?: string; message?: string; partials?: number; finals?: unknown;
           on?: boolean; present?: boolean | null; answer?: boolean; image?: string; character?: string;
           req?: number; ok?: boolean; wake?: boolean; language?: string | null; kilobytes?: number;
@@ -345,8 +387,9 @@ export class Hub {
           this.busyAfterSpeech();
           if (msg.error) pending.reject(new AvatarUnavailable(msg.error));
           else {
-            this.remember('character', pending.text, Boolean(msg.interrupted));
-            pending.resolve({ interrupted: Boolean(msg.interrupted) });
+            const cut = msg.interrupted && typeof msg.heard === 'string' ? cutPoint(pending.text, msg.heard) : undefined;
+            this.remember('character', pending.text, Boolean(msg.interrupted), undefined, cut?.heard);
+            pending.resolve({ interrupted: Boolean(msg.interrupted), cut });
           }
         }
       });
@@ -948,8 +991,8 @@ export class Hub {
   private saidChars = 0;
   private saidCount = 0;
 
-  private remember(who: TranscriptLine['who'], text: string, interrupted = false, from?: string): void {
-    this.said.push({ n: ++this.saidCount, at: Date.now(), who, from, text, interrupted });
+  private remember(who: TranscriptLine['who'], text: string, interrupted = false, from?: string, heard?: string): void {
+    this.said.push({ n: ++this.saidCount, at: Date.now(), who, from, text, interrupted, heard });
     this.saidChars += text.length;
     while (this.said.length > 1 && (this.said.length > TRANSCRIPT_LINES || this.saidChars > TRANSCRIPT_CHARS)) {
       this.saidChars -= this.said.shift()!.text.length;

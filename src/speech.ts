@@ -32,6 +32,8 @@ export interface SpeakResult {
   silentPreview: boolean;
   /** True when stop() cut this utterance short. */
   interrupted: boolean;
+  /** When it was cut short and the voice gave timings: the text whose sound had started by then, as the voice wrote it. */
+  heard?: string;
   error?: string;
 }
 
@@ -48,6 +50,10 @@ export class Speaker {
   private nextTime = 0;
   /** Bumped by stop(); in-flight utterances compare against it to know they were cut. */
   private generation = 0;
+  /** Every character of the line being said and the audio-clock time its sound starts, for telling where a line was cut. */
+  private readonly said: { chars: string[]; starts: number[] } = { chars: [], starts: [] };
+  /** What had been said of the line when stop() last cut one short. */
+  private cutAfter: string | undefined;
 
   private rig: RigProfile | undefined;
 
@@ -107,6 +113,13 @@ export class Speaker {
 
   /** Cuts off speech immediately: used when the person starts talking. */
   stop(): void {
+    if (this.ctx && this.playing && this.said.chars.length) {
+      // What has left the speakers lags the clock by the output delay, so that much less has been heard.
+      const now = this.ctx.currentTime - (this.ctx.outputLatency || 0);
+      let n = 0;
+      while (n < this.said.starts.length && this.said.starts[n] <= now) n++;
+      this.cutAfter = this.said.chars.slice(0, n).join('');
+    }
     this.generation++;
     this.socket?.close();
     this.socket = undefined;
@@ -173,7 +186,8 @@ export class Speaker {
     const generation = this.generation;
     const result = await this.speak(text);
     while (this.generation === generation && this.playing) await sleep(40);
-    return { ...result, interrupted: this.generation !== generation };
+    const interrupted = this.generation !== generation;
+    return { ...result, interrupted, heard: interrupted ? this.cutAfter : undefined };
   }
 
   /** Resolves once all audio has been received and queued (not once it has played). */
@@ -181,6 +195,9 @@ export class Speaker {
     const { ctx, analyser } = this.audio();
     const generation = this.generation;
     const requestedAt = performance.now();
+    this.said.chars.length = 0;
+    this.said.starts.length = 0;
+    this.cutAfter = undefined;
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const ws = new WebSocket(`${proto}://${location.host}/tts${this.voiceQuery}`);
     this.socket = ws;
@@ -275,6 +292,8 @@ export class Speaker {
     const durs = dursMs.map((ms) => ms / 1000);
     this.events.push(...textToVisemes(chars, starts, durs));
     this.prosody.feed(chars, starts, durs);
+    this.said.chars.push(...chars);
+    this.said.starts.push(...starts);
   }
 
   /** Mouth-only playback at a typical speaking rate, with no sound. */

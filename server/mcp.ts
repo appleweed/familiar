@@ -88,11 +88,17 @@ const withPanelNote = (hub: Hub, message: string) => {
  * What the person said and what the camera saw them do, as one account in the order it
  * happened, placed around the avatar's own speech. With nothing seen it is just their words.
  */
-const heardOrSeen = (hub: Hub, reply: string | null, seconds: number, interrupted = false) => {
+const heardOrSeen = (hub: Hub, reply: string | null, seconds: number, interrupted = false, place?: { heard: string; unsaid: string }) => {
   const { events, spokeFrom, spokeUntil } = hub.takeEvents();
-  const cut = interrupted ? 'The person interrupted you before you finished' : '';
+  // Where the line was cut: the last words that were said, and all that was not, so that the agent
+  // can carry on with the rest, drop it or say something else.
+  const where = !place ? ''
+    : !place.unsaid ? ' (as your last words were ending, so all of it was said)'
+    : place.heard ? `. You had got as far as ${JSON.stringify((place.heard.split(/\s+/).length > 12 ? '... ' : '') + place.heard.split(/\s+/).slice(-12).join(' '))}, and had not yet said ${JSON.stringify(place.unsaid)}. If the person was only agreeing or it was a stray sound, say the unsaid part now; if they want something else, drop it and answer them`
+    : '. You had only just begun, so none of it was heard';
+  const cut = interrupted ? `The person interrupted you before you finished${where}` : '';
   if (!events.some((e) => e.kind !== 'said')) {
-    if (interrupted) return reply ? `${cut} and said: "${reply}"` : `${cut}, but nothing clear was heard. Ask what they wanted.`;
+    if (interrupted) return reply ? `${cut}${place ? '. They' : ' and'} said: "${reply}"` : `${cut}${place ? '. N' : ', but n'}othing clear was heard${place?.unsaid ? ': carry on with the unsaid part, or ask what they wanted.' : '. Ask what they wanted.'}`;
     return reply ? `The person said: "${reply}"` : silence(hub, seconds);
   }
   // The words are in the queue too; if they somehow are not, they go last.
@@ -456,7 +462,7 @@ async function buildServer(hub: Hub): Promise<McpServer> {
         }
         const seconds = wait_seconds ?? DEFAULT_WAIT_SECONDS;
         const reply = await hub.listen(seconds * 1000, ctx.mcpReq.signal);
-        return text(withRole(hub, withPanelNote(hub, heardOrSeen(hub, reply, seconds, outcome.interrupted))));
+        return text(withRole(hub, withPanelNote(hub, heardOrSeen(hub, reply, seconds, outcome.interrupted, outcome.cut))));
       } catch (err) {
         return failure(err);
       }
@@ -958,7 +964,7 @@ async function buildServer(hub: Hub): Promise<McpServer> {
       let size = 0;
       let end = last;
       for (const l of forward ? lines : [...lines].reverse()) {
-        const line = `${l.n}. [${new Date(l.at).toTimeString().slice(0, 8)}] ${SPEAKER[l.who](l.from)}: ${l.text}${l.interrupted ? ' (cut off by the person)' : ''}`;
+        const line = `${l.n}. [${new Date(l.at).toTimeString().slice(0, 8)}] ${SPEAKER[l.who](l.from)}: ${l.text}${l.interrupted ? (l.heard !== undefined ? ` (cut off by the person after: ${JSON.stringify(l.heard.split(/\s+/).slice(-8).join(' '))})` : ' (cut off by the person)') : ''}`;
         if (kept.length && size + line.length > 24_000) break;
         if (forward) kept.push(line);
         else kept.unshift(line);
@@ -1243,6 +1249,7 @@ async function buildServer(hub: Hub): Promise<McpServer> {
           if (beat.lighting && !lightingNamed(beat.lighting.setup.trim().toLowerCase())) return text(`Line ${i + 1}: no lighting called "${beat.lighting.setup}". There are: ${lightingNames().join(', ')}.`, true);
         }
         let interrupted = false;
+        let place: { heard: string; unsaid: string } | undefined;
         let said = 0;
         try {
           for (const beat of beats) {
@@ -1267,6 +1274,7 @@ async function buildServer(hub: Hub): Promise<McpServer> {
             said++;
             if (outcome.interrupted) {
               interrupted = true;
+              place = outcome.cut;
               break;
             }
             if (beat.pause_after) await new Promise((done) => setTimeout(done, beat.pause_after! * 1000));
@@ -1280,7 +1288,7 @@ async function buildServer(hub: Hub): Promise<McpServer> {
         }
         const seconds = wait_seconds ?? DEFAULT_WAIT_SECONDS;
         const reply = await hub.listen(seconds * 1000, ctx.mcpReq.signal);
-        return text(withRole(hub, withPanelNote(hub, (interrupted ? `(Stopped after line ${said} of ${beats.length}.) ` : '') + heardOrSeen(hub, reply, seconds, interrupted))));
+        return text(withRole(hub, withPanelNote(hub, (interrupted ? `(Stopped after line ${said} of ${beats.length}.) ` : '') + heardOrSeen(hub, reply, seconds, interrupted, place))));
       } catch (err) {
         return failure(err);
       }
