@@ -186,7 +186,9 @@ character there takes the place of one with the same name that came with the app
   listed.
 - **In conversation.** Start a conversation and check that the mouth moves with
   the words, the eyes blink, and each expression reads: ask the agent to go through
-  happy, surprised, concerned, curious and thinking.
+  happy, surprised, concerned, curious and thinking, then the stronger ones: angry, sad, disgusted, scared, excited,
+  smug, embarrassed, bored, sly, pleading and tired. A stylised character can take them further: ask the agent to
+  raise `expression_strength` with `tune`.
 - **Moving.** Ask the agent to walk left and back, and to sit on a chair (it can
   bring one in with `show_object`; `assets/models/chair.glb` in this repository is made for it). Watch the feet on the floor and the hands when
   seated.

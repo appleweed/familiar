@@ -94,6 +94,18 @@ const FANTASY: RigProfile = {
       EyeL_up: 0.4, EyeR_up: 0.4, EyeL_left: 0.3, EyeR_left: 0.3, // up and to the side
       Left_brow_up: 0.8, Right_brow_down: 0.6, Right_side_lip_up: 0.5,
     },
+    // This face has brows, lip corners and a few whole-face shapes, so the stronger feelings are plainer here than on an ARKit face.
+    angry: { Left_brow_down: 1, Right_brow_down: 1, Left_side_lip_down: 0.5, Right_side_lip_down: 0.5 },
+    sad: { Left_brow_up: 0.6, Right_brow_up: 0.6, Left_side_lip_down: 0.7, Right_side_lip_down: 0.7, EyeL_down: 0.2, EyeR_down: 0.2 },
+    disgusted: { Left_brow_down: 0.8, Right_brow_down: 0.8, Left_side_lip_up: 0.5, Right_side_lip_down: 0.4 },
+    scared: { Scary_01: 0.8, Left_brow_up: 0.9, Right_brow_up: 0.9 },
+    excited: { Smile_01: 1, Smile_02: 0.5, Left_brow_up: 0.7, Right_brow_up: 0.7 },
+    smug: { Left_side_lip_up: 0.8, Left_brow_up: 0.6, Right_brow_down: 0.3, Left_eye_clip: 0.15, Right_eye_clip: 0.15 },
+    embarrassed: { Smile_01: 0.4, Left_brow_up: 0.5, Right_brow_up: 0.5, EyeL_down: 0.3, EyeR_down: 0.3 },
+    bored: { Left_eye_clip: 0.4, Right_eye_clip: 0.4, Left_side_lip_down: 0.25, Right_side_lip_down: 0.25, Left_brow_down: 0.2, Right_brow_down: 0.2 },
+    sly: { Right_side_lip_up: 0.8, Left_brow_down: 0.7, Right_brow_up: 0.6 },
+    pleading: { Left_brow_up: 1, Right_brow_up: 1, Left_side_lip_down: 0.3, Right_side_lip_down: 0.3, EyeL_up: 0.15, EyeR_up: 0.15 },
+    tired: { Left_eye_clip: 0.5, Right_eye_clip: 0.5, Left_brow_down: 0.2, Right_brow_down: 0.2, Left_side_lip_down: 0.2, Right_side_lip_down: 0.2 },
   },
   opensMouth: ['Smile_02', 'Confuse_01', 'Confuse_02', 'Scary_01'],
 };

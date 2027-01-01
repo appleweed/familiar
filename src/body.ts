@@ -10,6 +10,7 @@
 import * as THREE from 'three';
 import type { Gesture } from './gestures';
 import type { Cue } from './prosody';
+import type { Expression } from './face';
 import { T } from './tuning';
 
 interface Joint {
@@ -124,7 +125,7 @@ const ACTS = {
 type ActName = keyof typeof ACTS;
 
 
-export type Mood = 'neutral' | 'happy' | 'surprised' | 'concerned' | 'curious' | 'thinking';
+export type Mood = Expression;
 
 /** What the hands tend to do in each mood when a stressed word calls for a gesture. Repeats weigh the choice. */
 const VOCABULARY: Record<Mood, ActName[]> = {
@@ -134,6 +135,17 @@ const VOCABULARY: Record<Mood, ActName[]> = {
   concerned: ['heart', 'heart', 'shrug', 'present', 'beat', 'halt'],
   curious: ['present', 'present', 'shrug', 'think', 'point', 'beat'],
   thinking: ['think', 'present', 'beat', 'shrug'],
+  angry: ['point', 'point', 'beatBoth', 'beatBoth', 'wide', 'halt', 'cheer'],
+  sad: ['heart', 'heart', 'shrug', 'present'],
+  disgusted: ['halt', 'halt', 'whoa', 'shrug'],
+  scared: ['whoa', 'whoa', 'halt', 'heart'],
+  excited: ['excited', 'excited', 'cheer', 'cheer', 'wide', 'presentBoth', 'beatBoth'],
+  smug: ['present', 'shrug', 'point', 'heart'],
+  embarrassed: ['heart', 'shrug', 'think', 'halt'],
+  bored: ['shrug', 'present', 'beat'],
+  sly: ['point', 'think', 'present', 'beat'],
+  pleading: ['excited', 'heart', 'presentBoth', 'presentBoth'],
+  tired: ['shrug', 'beat', 'present'],
 };
 
 const X = new THREE.Vector3(1, 0, 0);

@@ -6,7 +6,9 @@
 import type { Cue } from './prosody';
 import { T } from './tuning';
 
-export const EXPRESSIONS = ['neutral', 'happy', 'surprised', 'concerned', 'curious', 'thinking'] as const;
+export const EXPRESSIONS = [
+  'neutral', 'happy', 'surprised', 'concerned', 'curious', 'thinking', 'angry', 'sad', 'disgusted', 'scared', 'excited', 'smug', 'embarrassed', 'bored', 'sly', 'pleading', 'tired',
+] as const;
 export type Expression = (typeof EXPRESSIONS)[number];
 
 type Weights = Record<string, number>;
@@ -27,6 +29,23 @@ const PRESETS: Record<Expression, Weights> = {
     browInnerUp: 0.3,
     ...both('mouthPress', 0.2),
   },
+  // The stronger feelings. These are sized for a realistic face; a stylised character turns them up with expression_strength.
+  angry: { ...both('browDown', 0.85), ...both('browOuterUp', 0.45), ...both('noseSneer', 0.55), ...both('eyeSquint', 0.35), ...both('cheekSquint', 0.2), ...both('mouthFrown', 0.12), ...both('mouthUpperUp', 0.25), ...both('mouthPress', 0.3), jawForward: 0.25 },
+  sad: { browInnerUp: 0.75, ...both('mouthFrown', 0.5), ...both('eyeBlink', 0.18), ...both('eyeLookDown', 0.15), mouthPucker: 0.1 },
+  disgusted: { ...both('noseSneer', 0.7), ...both('browDown', 0.45), ...both('eyeSquint', 0.4), ...both('mouthUpperUp', 0.4), ...both('mouthFrown', 0.3), ...both('cheekSquint', 0.3) },
+  scared: { browInnerUp: 0.8, ...both('browOuterUp', 0.3), ...both('eyeWide', 0.7), ...both('mouthStretch', 0.45), ...both('mouthFrown', 0.15) },
+  excited: { ...both('mouthSmile', 0.6), ...both('cheekSquint', 0.3), ...both('eyeWide', 0.45), ...both('browOuterUp', 0.5), browInnerUp: 0.35 },
+  // One-sided: a smirk with a brow up over it, and lids a little lowered.
+  smug: { mouthSmileLeft: 0.5, mouthSmileRight: 0.1, mouthDimpleLeft: 0.3, cheekSquintLeft: 0.3, browOuterUpLeft: 0.45, ...both('eyeSquint', 0.25), ...both('eyeBlink', 0.12) },
+  embarrassed: {
+    browInnerUp: 0.5, ...both('mouthSmile', 0.25), ...both('mouthPress', 0.35), ...both('mouthDimple', 0.2), ...both('cheekSquint', 0.25), ...both('eyeSquint', 0.15),
+    ...both('eyeLookDown', 0.3), eyeLookOutLeft: 0.15, eyeLookInRight: 0.15,
+  },
+  bored: { ...both('eyeBlink', 0.4), ...both('browDown', 0.15), ...both('mouthFrown', 0.2), ...both('mouthPress', 0.2), mouthLeft: 0.2, ...both('eyeLookDown', 0.1) },
+  // A sideways look from under one lowered brow, with a smile on the other side.
+  sly: { browDownLeft: 0.5, browOuterUpRight: 0.5, ...both('eyeSquint', 0.45), mouthSmileRight: 0.5, mouthSmileLeft: 0.15, mouthDimpleRight: 0.25, eyeLookOutRight: 0.2, eyeLookInLeft: 0.2 },
+  pleading: { browInnerUp: 0.9, ...both('eyeWide', 0.35), ...both('eyeLookUp', 0.15), ...both('mouthFrown', 0.25), mouthPucker: 0.25, mouthShrugLower: 0.3 },
+  tired: { ...both('eyeBlink', 0.45), browInnerUp: 0.2, ...both('browDown', 0.2), ...both('mouthFrown', 0.15), ...both('eyeLookDown', 0.15) },
 };
 
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
@@ -80,6 +99,17 @@ export class Face {
     concerned: [0.4, 0.15, 0.3],
     curious: [0.35, 0.35, 0.05],
     thinking: [0.4, 0.1, 0.3],
+    angry: [0.6, 0.2, 0],
+    sad: [0.15, 0.05, 0.5],
+    disgusted: [0.6, 0.05, 0.1],
+    scared: [0.05, 0.7, 0],
+    excited: [0.2, 0.6, 0],
+    smug: [0.5, 0.1, 0.2],
+    embarrassed: [0.3, 0.1, 0.35],
+    bored: [0.1, 0.05, 0.5],
+    sly: [0.6, 0.1, 0.1],
+    pleading: [0.05, 0.5, 0.15],
+    tired: [0.1, 0, 0.6],
   };
 
   // Eye darts
