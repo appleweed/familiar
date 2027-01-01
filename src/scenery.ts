@@ -30,6 +30,9 @@ const MAX_CELLS = 420;
  */
 const LAMP = 1 / 800;
 
+/** Metres: a mesh that ends below this is low furniture, looked over and not hidden. */
+const LOW_TOP = 1.3;
+
 export class Scenery {
   readonly root: THREE.Object3D;
   readonly places = new Map<string, Spot>();
@@ -47,6 +50,8 @@ export class Scenery {
   private readonly hidden = new Map<THREE.Object3D, number>();
   /** The room each mesh takes up, with a margin: for telling when the camera is inside one. */
   private readonly boxes: Array<[THREE.Mesh, THREE.Box3]> = [];
+  /** Meshes whose top is below standing eye height: furniture and what lies on it. A look toward someone never hides these. */
+  private readonly low = new Set<THREE.Object3D>();
 
   static async load(loader: GLTFLoader, url: string, light = 1): Promise<Scenery> {
     const gltf = await loader.loadAsync(url);
@@ -82,6 +87,7 @@ export class Scenery {
       const own = new THREE.Box3().setFromObject(mesh);
       box.union(own);
       // Not the floor: a camera is never under it, and a flat thing has no inside.
+      if (own.max.y < LOW_TOP) this.low.add(mesh);
       if (own.max.y - own.min.y > 0.5) this.boxes.push([mesh, own.expandByScalar(0.4)]);
     }
     if (box.isEmpty()) throw new Error('There is nothing to see in that scene file.');
@@ -346,7 +352,8 @@ export class Scenery {
         for (const mesh of this.hidden.keys()) mesh.visible = true;
         const hits = this.ray.intersectObjects(this.meshes, false);
         for (const mesh of this.hidden.keys()) mesh.visible = false;
-        for (const hit of hits) this.hidden.set(hit.object, time + 0.4);
+        // Only what stands as tall as a person can block a view: a wall, a shelf, a pillar. What is on a table is looked over.
+        for (const hit of hits) if (!this.low.has(hit.object)) this.hidden.set(hit.object, time + 0.4);
       }
       // And whatever the camera itself has backed into: a table, a wall, a pillar.
       // One that also holds who is being looked at is a room they are both in, not something in the way.

@@ -672,10 +672,10 @@ export class Hub {
   /** The camera shot last asked for, replayed to a page that reconnects. */
   private cameraNow: object | null = null;
 
-  setCamera(payload: { shot?: string; compose?: object; seconds?: number }): void {
+  setCamera(payload: { shot?: string; compose?: object; seconds?: number; ease?: string; path?: { stops: object[]; hold: boolean; ease?: string } }): void {
     this.requirePage();
-    // The time is for getting there once, not for a page that opens later.
-    this.cameraNow = { shot: payload.shot, compose: payload.compose };
+    // The time is for getting there once, not for a page that opens later: after a path, that page gets the shot it ended on.
+    this.cameraNow = payload.path ? (payload.path.hold ? { compose: payload.path.stops[payload.path.stops.length - 1] } : { shot: 'close' }) : { shot: payload.shot, compose: payload.compose };
     this.send({ type: 'stage', op: 'camera', ...payload });
   }
 

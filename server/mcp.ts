@@ -17,7 +17,7 @@ import { addAgentTools } from './agent-tools.js';
 import { findCharacter, listCharacters } from './characters.js';
 import { AssetError, generateSound, registerAsset } from './assets.js';
 import { AvatarUnavailable, type Hub, type TranscriptLine } from './hub.js';
-import { describeShot, FRAMINGS, savedShot, savedShots, saveShot, type Shot } from './shots.js';
+import { describeShot, EASES, type Ease, FRAMINGS, savedPath, savedPaths, savedShot, savedShots, savePath, saveShot, type Shot, type Spot, type Stop } from './shots.js';
 import { BUILT_IN, describeLighting, LAMPS, lightingNamed, lightingNames, lightingNow, saveLighting, type Lighting } from './lighting.js';
 
 const HEX = z.string().regex(/^#[0-9a-fA-F]{6}$/, 'A colour as #rrggbb.');
@@ -36,7 +36,9 @@ import { kokoroVoices } from './tts-kokoro.js';
 import { DEFAULT_ROOM_PORT, localAddresses, NAME_MAX, parseInvite, RoomError, SAY_MAX } from './room.js';
 
 // Mirrors EXPRESSIONS in src/face.ts, which holds the matching face presets.
-const EXPRESSIONS = ['neutral', 'happy', 'surprised', 'concerned', 'curious', 'thinking'] as const;
+const EXPRESSIONS = [
+  'neutral', 'happy', 'surprised', 'concerned', 'curious', 'thinking', 'angry', 'sad', 'disgusted', 'scared', 'excited', 'smug', 'embarrassed', 'bored', 'sly', 'pleading', 'tired',
+] as const;
 
 // Mirror PLACES and EFFECTS in src/stage.ts.
 const PLACES = ['left', 'right', 'front', 'back-left', 'back-right'] as const;
@@ -405,7 +407,8 @@ async function buildServer(hub: Hub): Promise<McpServer> {
           .optional()
           .describe(
             'The look on the character\'s face while saying this (default neutral). Match it to the words and vary it ' +
-              'across the conversation, the way a person\'s face changes as they talk. It also sets the kind of hand ' +
+              'across the conversation, the way a person\'s face changes as they talk. The strong ones (angry, sad, disgusted, ' +
+              'scared, excited, smug, embarrassed, bored, sly, pleading, tired) are for acting a feeling out. It also sets the kind of hand ' +
               'gestures that come with the words.',
           ),
         gesture: z
@@ -1098,9 +1101,17 @@ async function buildServer(hub: Hub): Promise<McpServer> {
     },
   );
 
+  const SPOT = z.object({
+    x: z.number().min(-500).max(500).describe("Metres to the viewer's right of the room centre, as objects on the floor are placed; inside a scene, the scene's own coordinates."),
+    z: z.number().min(-500).max(500).describe('Metres toward the viewer (negative is further back).'),
+    height: z.number().min(0).max(100).describe('Metres above the floor.'),
+  });
   const CAMERA_MOVE = {
     shot: z.string().min(1).max(40).optional(),
     on: z.string().min(1).max(40).optional(),
+    look_at: SPOT.optional(),
+    from: SPOT.optional(),
+    ease: z.enum(EASES).optional(),
     framing: z.enum(FRAMINGS).optional(),
     angle_degrees: z.number().min(-180).max(180).optional(),
     tilt_degrees: z.number().min(-60).max(80).optional(),
@@ -1128,6 +1139,9 @@ async function buildServer(hub: Hub): Promise<McpServer> {
     raise?: number;
     seconds?: number;
     save_as?: string;
+    look_at?: Spot;
+    from?: Spot;
+    ease?: Ease;
   }
 
   server.registerTool(
@@ -1142,7 +1156,10 @@ async function buildServer(hub: Hub): Promise<McpServer> {
         'so go back to close when it has done its work. Give save_as to keep a composed shot under a name, and ask for it again ' +
         'later with shot set to that name; saved shots are remembered between sessions. The camera glides from one shot to the ' +
         'next; seconds sets how long this move takes. Examples: on a helper typing, framing waist, angle_degrees 30; on an object ' +
-        'with zoom 1.5 for a detail; on me, framing face, for a close look at the face. With nothing given it lists the saved shots.',
+        'with zoom 1.5 for a detail; on me, framing face, for a close look at the face. With nothing given it lists the saved shots. ' +
+        'A shot can also be placed in the room: from is where the camera stands (it keeps that place and turns to follow its ' +
+        'subject, so angle, tilt, zoom and framing are not used), and look_at aims it at a spot in the room in place of a subject. ' +
+        'For a camera that travels through several shots in one continuous move, use camera_path.',
       inputSchema: {
         shot: z.string().min(1).max(40).optional().describe('close, wide, or the name of a shot saved earlier.'),
         on: z
@@ -1158,46 +1175,148 @@ async function buildServer(hub: Hub): Promise<McpServer> {
         raise: z.number().min(-2).max(2).optional().describe('Metres to move the middle of the picture up, or down when negative: for a detail such as the hands or the feet.'),
         seconds: z.number().min(0).max(20).optional().describe('How long the move to this shot takes. 0 cuts straight to it. Left out, the camera moves at its usual pace.'),
         save_as: z.string().min(1).max(40).optional().describe('Keep this composed shot under a name.'),
+        from: SPOT.optional().describe('Where the camera stands in the room. It keeps that place and turns to its subject: the shot is as wide as that distance makes it.'),
+        look_at: SPOT.optional().describe('A spot in the room to aim at, in place of on.'),
+        ease: z.enum(EASES).optional().describe('How a move with seconds gathers and loses speed: in-out (the default: a gentle start and a gentle stop), in (a gentle start, arriving at speed), out (setting off at speed, a gentle stop), or linear (one steady speed).'),
       },
     },
     async (args) => pointCamera(args),
   );
 
-  function pointCamera({ shot, on, framing, angle_degrees, tilt_degrees, zoom, raise, seconds, save_as }: CameraArgs) {
+  /** One shot from what was asked for, checked against who and what is in the room; or the reason it cannot be made. */
+  function makeShot({ shot, on, framing, angle_degrees, tilt_degrees, zoom, raise, look_at, from }: CameraArgs): Shot | string {
+    const name = shot?.trim().toLowerCase();
+    const base = name && name !== 'close' && name !== 'wide' ? savedShot(name) : undefined;
+    if (name && name !== 'close' && name !== 'wide' && !base) return `No shot called "${shot}". There are: close, wide${savedShots().map((n) => `, ${n}`).join('')}.`;
+    if (look_at && on !== undefined && on.trim().toLowerCase() !== 'spot') return 'Give on or look_at, not both: look_at aims at a spot in the room in place of a subject.';
+    const made: Shot = {
+      on: look_at ? 'spot' : (on ?? base?.on ?? (name === 'wide' ? 'room' : 'me')).trim(),
+      framing: framing ?? base?.framing,
+      angle: angle_degrees ?? base?.angle,
+      tilt: tilt_degrees ?? base?.tilt,
+      zoom: zoom ?? base?.zoom,
+      raise: raise ?? base?.raise,
+    };
+    const at = look_at ?? (on === undefined ? base?.at : undefined);
+    const stand = from ?? base?.from;
+    if (stand) made.from = stand;
+    const subject = made.on.toLowerCase();
+    if (subject === 'spot') {
+      if (!at) return 'A shot on a spot needs look_at: where in the room to aim.';
+      made.on = 'spot';
+      made.at = at;
+      if (stand && Math.hypot(stand.x - at.x, stand.z - at.z, stand.height - at.height) < 0.05) return 'from and look_at are the same place: the camera needs some distance to look across.';
+    } else if (subject === 'me' || subject === 'room' || hub.companyNames().includes(subject)) made.on = subject;
+    else if (subject === hub.onScreen) made.on = 'me';
+    else if (!hub.objectNames().includes(made.on))
+      return `Nothing called "${made.on}" to point the camera at. Characters in the room: me${hub.companyNames().map((n) => `, ${n}`).join('')}. Objects: ${hub.objectNames().join(', ') || 'none'}.`;
+    return made;
+  }
+
+  function pointCamera(args: CameraArgs) {
+      const { shot, on, framing, angle_degrees, tilt_degrees, zoom, raise, seconds, save_as, look_at, from, ease } = args;
       try {
-        const composing = on !== undefined || framing !== undefined || angle_degrees !== undefined || tilt_degrees !== undefined || zoom !== undefined || raise !== undefined;
+        const composing = on !== undefined || framing !== undefined || angle_degrees !== undefined || tilt_degrees !== undefined || zoom !== undefined || raise !== undefined || look_at !== undefined || from !== undefined;
         const name = shot?.trim().toLowerCase();
-        if (!name && !composing) return text(`Shots: close, wide${savedShots().map((n) => `, ${n} (${describeShot(savedShot(n)!)})`).join('')}.`);
+        if (!name && !composing)
+          return text(`Shots: close, wide${savedShots().map((n) => `, ${n} (${describeShot(savedShot(n)!)})`).join('')}.${savedPaths().length ? ` Camera paths, for camera_path: ${savedPaths().join(', ')}.` : ''}`);
         // A cut is a very quick move: the page reads 0 as "the usual pace".
         const time = seconds === undefined ? undefined : Math.max(0.02, seconds);
         if ((name === 'close' || name === 'wide') && !composing) {
-          hub.setCamera({ shot: name, seconds: time });
+          hub.setCamera({ shot: name, seconds: time, ease });
           return text(`Camera: ${name}.`);
         }
-        const base = name && name !== 'close' && name !== 'wide' ? savedShot(name) : undefined;
-        if (name && name !== 'close' && name !== 'wide' && !base) return text(`No shot called "${shot}". There are: close, wide${savedShots().map((n) => `, ${n}`).join('')}.`, true);
-        const made: Shot = {
-          on: (on ?? base?.on ?? (name === 'wide' ? 'room' : 'me')).trim(),
-          framing: framing ?? base?.framing,
-          angle: angle_degrees ?? base?.angle,
-          tilt: tilt_degrees ?? base?.tilt,
-          zoom: zoom ?? base?.zoom,
-          raise: raise ?? base?.raise,
-        };
-        const subject = made.on.toLowerCase();
-        if (subject === 'me' || subject === 'room' || hub.companyNames().includes(subject)) made.on = subject;
-        else if (subject === hub.onScreen) made.on = 'me';
-        else if (!hub.objectNames().includes(made.on))
-          return text(`Nothing called "${made.on}" to point the camera at. Characters in the room: me${hub.companyNames().map((n) => `, ${n}`).join('')}. Objects: ${hub.objectNames().join(', ') || 'none'}.`, true);
+        const made = makeShot(args);
+        if (typeof made === 'string') return text(made, true);
         const keep = save_as?.trim().toLowerCase();
         if (keep === 'close' || keep === 'wide') return text('close and wide are taken. Save it under another name.', true);
-        hub.setCamera({ compose: made, seconds: time });
+        hub.setCamera({ compose: made, seconds: time, ease });
         if (keep) saveShot(keep, made);
         return text(`Camera: ${describeShot(made)}.${keep ? ` Saved as "${keep}".` : ''} It holds until you ask for another shot.`);
       } catch (err) {
         return failure(err);
       }
   }
+
+  /** The stops of a camera path from what was asked for, or the reason one cannot be made. */
+  function makeStops(stops: CameraArgs[]): Stop[] | string {
+    const made: Stop[] = [];
+    for (const [i, stop] of stops.entries()) {
+      const one = makeShot(stop);
+      if (typeof one === 'string') return `Stop ${i + 1}: ${one}`;
+      made.push({ ...one, seconds: stop.seconds ?? (i === 0 ? 0 : 4) });
+    }
+    return made;
+  }
+
+  /** Sets the camera off along a path. The stops are checked against the room as it is now. */
+  function flyCamera(stops: Stop[], hold: boolean, ease?: Ease): string | undefined {
+    for (const [i, stop] of stops.entries()) {
+      const subject = stop.on;
+      if (subject === 'spot' || subject === 'me' || subject === 'room' || hub.companyNames().includes(subject) || hub.objectNames().includes(subject)) continue;
+      return `Stop ${i + 1}: nothing called "${subject}" is in the room now.`;
+    }
+    hub.setCamera({ path: { stops, hold, ease } });
+    return undefined;
+  }
+
+  server.registerTool(
+    'camera_path',
+    {
+      title: 'Move the camera along a path',
+      description:
+        'One continuous camera move through several shots: a track along a table, a crane down into a room, a slow turn round ' +
+        'a character, a walk-through of a scene. Each stop is a shot as set_camera composes it, and seconds is how long the ' +
+        'camera takes to reach it from the stop before. The camera does not pause at the stops: it eases away at the start, ' +
+        'passes through each one and eases in at the last, where it holds (following its subject) until another shot is asked ' +
+        'for. The first stop is where the move starts: with seconds 0 (the default) the camera cuts there, and with a time it ' +
+        'travels there from wherever it is. Two kinds of stop: a shot round a subject (on, framing, angle_degrees, tilt_degrees, ' +
+        'zoom), and a shot placed in the room (from, with on or look_at). Between two shots round a subject the camera swings ' +
+        'round it, the short way: for more than half a turn put a stop part of the way. Where either stop is placed in the ' +
+        'room the camera travels through the room on a smooth curve, so keep the stops clear of walls and furniture. It ' +
+        'returns at once, so speak while it moves; in perform, give a line camera_path with the name of a saved path. ' +
+        'save_as keeps the path; path with that name plays it again. With nothing given it lists the saved paths.',
+      inputSchema: {
+        stops: z
+          .array(z.object({ ...CAMERA_MOVE, seconds: z.number().min(0).max(120).optional().describe('How long the camera takes to reach this stop from the one before (default 4; for the first stop 0, a cut).') }))
+          .min(2)
+          .max(24)
+          .optional()
+          .describe('The shots to pass through, in order.'),
+        path: z.string().min(1).max(40).optional().describe('The name of a path saved earlier, to play again.'),
+        save_as: z.string().min(1).max(40).optional().describe('Keep these stops under a name.'),
+        hold: z.boolean().optional().describe('Hold the last shot when the move ends (default true). False gives the camera back to the close shot.'),
+        ease: z.enum(EASES).optional().describe('How the whole move gathers and loses speed: in-out (the default: a gentle start and a gentle stop), in (a gentle start, arriving at speed), out (setting off at speed, a gentle stop), or linear (one steady speed from the first stop to the last). It is saved with the path; given with path, it is used for this playing only.'),
+      },
+    },
+    async ({ stops, path, save_as, hold, ease }) => {
+      try {
+        if (!stops && !path) return text(savedPaths().length ? `Camera paths: ${savedPaths().map((n) => `${n} (${savedPath(n)!.stops.length} stops, ${Math.round(savedPath(n)!.stops.reduce((t, s) => t + s.seconds, 0))} s${savedPath(n)!.ease ? `, ease ${savedPath(n)!.ease}` : ''})`).join(', ')}.` : 'No camera paths are saved yet.');
+        if (stops && path) return text('Give stops or path, not both.', true);
+        let made: Stop[];
+        let easing = ease;
+        if (path) {
+          const found = savedPath(path);
+          if (!found) return text(`No camera path called "${path}". There are: ${savedPaths().join(', ') || 'none'}.`, true);
+          made = found.stops;
+          easing ??= found.ease;
+        } else {
+          const built = makeStops(stops!);
+          if (typeof built === 'string') return text(built, true);
+          made = built;
+        }
+        const total = made.reduce((t, s) => t + s.seconds, 0);
+        if (total < 0.5) return text('The path takes no time: give the stops after the first some seconds.', true);
+        const wrong = flyCamera(made, hold !== false, easing);
+        if (wrong) return text(wrong, true);
+        const keep = save_as?.trim().toLowerCase();
+        if (keep && !path) savePath(keep, { stops: made, ease });
+        return text(`The camera is moving through ${made.length} stops over ${Math.round(total * 10) / 10} seconds${hold === false ? ', then goes back to the close shot' : ', and holds the last one'}.${keep && !path ? ` Saved as "${keep}".` : ''} It does not wait: speak while it moves.`);
+      } catch (err) {
+        return failure(err);
+      }
+    },
+  );
 
   server.registerTool(
     'perform',
@@ -1221,6 +1340,7 @@ async function buildServer(hub: Hub): Promise<McpServer> {
               gesture: z.enum(GESTURES).optional().describe('One acted gesture to open the line with. Leave out most of the time.'),
               camera: z.object(CAMERA_MOVE).optional().describe('A camera move that starts with this line: a saved shot, or a composed one, as set_camera takes them.'),
               cut_to: z.object(CAMERA_MOVE).optional().describe('A shot to cut to at once before this line, as a start for its camera move.'),
+              camera_path: z.string().min(1).max(40).optional().describe('The name of a saved camera path that sets off as this line begins, in place of camera.'),
               lighting: z.object({ setup: z.string().min(1).max(40), seconds: z.number().min(0).max(20).optional() }).optional().describe('A named lighting setup to fade to as this line begins.'),
               sweep: z.object(SWEEP).optional().describe('A travelling spotlight that sets off as this line begins, as sweep_light takes it.'),
               pause_after: z.number().min(0).max(10).optional().describe('Seconds of silence after this line, before the next.'),
@@ -1246,6 +1366,7 @@ async function buildServer(hub: Hub): Promise<McpServer> {
             const name = move?.shot?.trim().toLowerCase();
             if (name && name !== 'close' && name !== 'wide' && !savedShot(name)) return text(`Line ${i + 1}: no shot called "${move!.shot}". There are: close, wide${savedShots().map((n) => `, ${n}`).join('')}.`, true);
           }
+          if (beat.camera_path && !savedPath(beat.camera_path)) return text(`Line ${i + 1}: no camera path called "${beat.camera_path}". There are: ${savedPaths().join(', ') || 'none'}.`, true);
           if (beat.lighting && !lightingNamed(beat.lighting.setup.trim().toLowerCase())) return text(`Line ${i + 1}: no lighting called "${beat.lighting.setup}". There are: ${lightingNames().join(', ')}.`, true);
         }
         let interrupted = false;
@@ -1262,7 +1383,11 @@ async function buildServer(hub: Hub): Promise<McpServer> {
               const cut = pointCamera({ ...beat.cut_to, seconds: 0 });
               if ('isError' in cut) return cut;
             }
-            if (beat.camera) {
+            if (beat.camera_path) {
+              const saved = savedPath(beat.camera_path)!;
+              const wrong = flyCamera(saved.stops, true, saved.ease);
+              if (wrong) return text(wrong, true);
+            } else if (beat.camera) {
               const moved = pointCamera(beat.camera);
               if ('isError' in moved) return moved;
             }

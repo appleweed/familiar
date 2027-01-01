@@ -277,8 +277,12 @@ const wanted = { center: new THREE.Vector3(), radius: 0, yaw: 0, pitch: 0 };
  * move by themselves.
  */
 interface Composed {
-  /** "me", "room", another character's id, or an object's name. */
+  /** "me", "room", another character's id, an object's name, or "spot" (then `at` says where). */
   on: string;
+  /** The spot in the room the shot looks at, when `on` is "spot". */
+  at?: THREE.Vector3;
+  /** Where the camera stands in the room. With it the camera keeps its place and turns to its subject. */
+  from?: THREE.Vector3;
   framing: 'face' | 'close' | 'waist' | 'full';
   /** Radians round the subject from its front, and above level. */
   angle: number;
@@ -293,6 +297,17 @@ let composedBy = 0;
 let moveSeconds = 0;
 /** A move with a time asked for: when it set off, and the view it set off from. It runs the whole time, starting and stopping gently. */
 let moveBegan = 0;
+/** How a timed move or a path gathers and loses speed. */
+type Ease = 'in-out' | 'in' | 'out' | 'linear';
+let moveEase: Ease = 'in-out';
+/** How far along a move is, 0 to 1, for the share of its time that has passed. */
+function eased(t: number, ease: Ease): number {
+  if (ease === 'linear') return t;
+  if (ease === 'in') return t * t;
+  if (ease === 'out') return 1 - (1 - t) * (1 - t);
+  return t * t * t * (t * (t * 6 - 15) + 10);
+}
+const readEase = (v: unknown): Ease => (['in-out', 'in', 'out', 'linear'] as const).find((e) => e === v) ?? 'in-out';
 const moveFrom = { center: new THREE.Vector3(), radius: 0, yaw: 0, pitch: 0 };
 const subjectAt = new THREE.Vector3();
 
@@ -322,6 +337,9 @@ function aimComposed(c: Composed): boolean {
       wanted.center.copy(head).y -= 0.035 * h;
       wanted.radius = 0.17 * h;
     }
+  } else if (c.on === 'spot' && c.at) {
+    wanted.center.copy(c.at);
+    wanted.radius = 0.6;
   } else if (c.on !== 'room') {
     const thing = stage.objectView(c.on);
     if (!thing) return false;
@@ -331,10 +349,110 @@ function aimComposed(c: Composed): boolean {
   }
   // "room" keeps the wide framing already worked out, seen from another side.
   wanted.center.y += c.raise;
+  if (c.from) {
+    // A camera with a place of its own: the direction and the width of the picture are whatever that place gives.
+    orbitOf(c.from, wanted.center, wanted);
+    return true;
+  }
   wanted.radius /= c.zoom;
   wanted.yaw = facing + c.angle;
   wanted.pitch = c.tilt;
   return true;
+}
+
+type Orbit = { center: THREE.Vector3; radius: number; yaw: number; pitch: number };
+/** Where the camera is for a view: out from the middle of the picture, far enough to take `radius` in. */
+function eyeOf(v: Orbit, out: THREE.Vector3): THREE.Vector3 {
+  const dist = distanceFor(v.radius);
+  const level = Math.cos(v.pitch) * dist;
+  return out.set(v.center.x + Math.sin(v.yaw) * level, v.center.y + Math.sin(v.pitch) * dist, v.center.z + Math.cos(v.yaw) * level);
+}
+/** The view that puts the camera at `eye` looking at `center`: the other way round from eyeOf. */
+function orbitOf(eye: THREE.Vector3, center: THREE.Vector3, out: Orbit): void {
+  const dx = eye.x - center.x;
+  const dy = eye.y - center.y;
+  const dz = eye.z - center.z;
+  const dist = Math.max(0.05, Math.hypot(dx, dy, dz));
+  if (out.center !== center) out.center.copy(center);
+  out.radius = dist / distanceFor(1);
+  out.yaw = Math.hypot(dx, dz) > 1e-4 ? Math.atan2(dx, dz) : out.yaw;
+  out.pitch = Math.asin(THREE.MathUtils.clamp(dy / dist, -1, 1));
+}
+
+/**
+ * A camera path: one continuous move through several shots. The view the move set off from is the stop before the
+ * first. Each stop is aimed afresh every frame, so a stop on a character that is walking goes with it.
+ */
+interface Path {
+  stops: Composed[];
+  /** Seconds from the stop before to each stop. */
+  seconds: number[];
+  total: number;
+  began: number;
+  hold: boolean;
+  ease: Ease;
+  from: Orbit;
+  /** Whether the view it set off from was a shot placed in the room. */
+  fromPlaced: boolean;
+}
+let path: Path | undefined;
+const pathViews: Orbit[] = [];
+const pathEyes: THREE.Vector3[] = [];
+const pathEye = new THREE.Vector3();
+const pathCenter = new THREE.Vector3();
+/** A smooth curve through b and c, led in from a and out toward d. */
+function through4(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3, u: number, out: THREE.Vector3): THREE.Vector3 {
+  const u2 = u * u;
+  const u3 = u2 * u;
+  const f = (p0: number, p1: number, p2: number, p3: number) => 0.5 * (2 * p1 + (p2 - p0) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u2 + (3 * p1 - p0 - 3 * p2 + p3) * u3);
+  return out.set(f(a.x, b.x, c.x, d.x), f(a.y, b.y, c.y, d.y), f(a.z, b.z, c.z, d.z));
+}
+/** Moves `view` along the path. False when the path is over, or one of its subjects has gone. */
+function followPath(p: Path): boolean {
+  const n = p.stops.length;
+  // Stop 0 is where the move set off from; the path's own stops follow it.
+  while (pathViews.length < n + 1) {
+    pathViews.push({ center: new THREE.Vector3(), radius: 1, yaw: 0, pitch: 0 });
+    pathEyes.push(new THREE.Vector3());
+  }
+  const first = pathViews[0];
+  first.center.copy(p.from.center);
+  first.radius = p.from.radius;
+  first.yaw = p.from.yaw;
+  first.pitch = p.from.pitch;
+  for (let i = 0; i < n; i++) {
+    if (!aimComposed(p.stops[i])) return false;
+    const v = pathViews[i + 1];
+    v.center.copy(wanted.center);
+    v.radius = wanted.radius;
+    v.yaw = wanted.yaw;
+    v.pitch = wanted.pitch;
+  }
+  for (let i = 0; i <= n; i++) eyeOf(pathViews[i], pathEyes[i]);
+  // The whole move eases away at the start and in at the end (or as its ease says), and passes through the stops between without slowing.
+  const t = THREE.MathUtils.clamp((performance.now() / 1000 - p.began) / p.total, 0, 1);
+  let at = eased(t, p.ease) * p.total;
+  let i = 0;
+  while (i < n - 1 && at > p.seconds[i]) at -= p.seconds[i++];
+  const u = p.seconds[i] > 0 ? Math.min(1, at / p.seconds[i]) : 1;
+  const a = pathViews[i];
+  const b = pathViews[i + 1];
+  // Between two shots round a subject the camera swings round it. Where either has a place in the room it travels there.
+  const placed = (i > 0 ? p.stops[i - 1].from !== undefined : p.fromPlaced) || p.stops[i].from !== undefined;
+  if (placed) {
+    const before = pathEyes[Math.max(0, i - 1)];
+    const after = pathEyes[Math.min(n, i + 2)];
+    through4(before, pathEyes[i], pathEyes[i + 1], after, u, pathEye);
+    const s = u * u * (3 - 2 * u);
+    pathCenter.copy(a.center).lerp(b.center, s);
+    orbitOf(pathEye, pathCenter, view);
+  } else {
+    view.center.copy(a.center).lerp(b.center, u);
+    view.radius = a.radius * (b.radius / a.radius) ** u;
+    view.yaw = a.yaw + Math.atan2(Math.sin(b.yaw - a.yaw), Math.cos(b.yaw - a.yaw)) * u;
+    view.pitch = a.pitch + (b.pitch - a.pitch) * u;
+  }
+  return t < 1;
 }
 /** The shot the agent asked for: close on the character, or wide on the whole scene. */
 let shot: 'close' | 'wide' = 'close';
@@ -414,6 +532,35 @@ function updateCamera(dt: number, snap = false): void {
     else if (composedBy && now < composedBy) wanted.yaw = wanted.pitch = 0;
     else composed = undefined;
   }
+  if (path && !snap) {
+    if (!followPath(path)) {
+      // Over: the last stop holds as any composed shot does, or the camera goes back to the close shot.
+      composed = path.hold && aimComposed(path.stops[path.stops.length - 1]) ? path.stops[path.stops.length - 1] : undefined;
+      if (!composed) shot = 'close';
+      composedBy = 0;
+      moveSeconds = 0;
+      path = undefined;
+    }
+  } else {
+    path = undefined;
+    chaseView(dt, snap);
+  }
+  const dist = distanceFor(view.radius);
+  const level = Math.cos(view.pitch) * dist;
+  camera.position.set(view.center.x + Math.sin(view.yaw) * level, Math.max(0.05, view.center.y + Math.sin(view.pitch) * dist), view.center.z + Math.cos(view.yaw) * level);
+  camera.near = dist / 100;
+  camera.far = dist * 100;
+  camera.lookAt(view.center);
+  camera.updateProjectionMatrix();
+  // Walls between the camera and who it is looking at step out of the way.
+  scenery?.update(performance.now() / 1000);
+  // The view is kept clear of walls up to what the shot is on; the speaking character too, unless the shot is of something else.
+  const others = path !== undefined || (composed !== undefined && composed.on !== 'me');
+  scenery?.reveal(camera.position, others ? [view.center] : [avatar.headPosition(revealAt), view.center], now);
+}
+
+/** Moves `view` toward the shot asked for: at the usual pace, or over the time a move was given. */
+function chaseView(dt: number, snap: boolean): void {
   // Pull back briskly so the first step is seen; move in more gently. A move with a time asked
   // for is all but there when the time is up.
   const rate = moveSeconds > 0 ? 3.5 / moveSeconds : wanted.radius > view.radius ? T.camera_pull_back_rate : T.camera_push_in_rate;
@@ -422,7 +569,7 @@ function updateCamera(dt: number, snap = false): void {
   if (through < 1) {
     // A timed move is a camera move in a film: it takes the whole time, easing away from where it was and easing in
     // to where it is going. Chasing the new shot instead covers most of the way in the first moments and reads as a cut.
-    const u = through * through * through * (through * (through * 6 - 15) + 10);
+    const u = eased(through, moveEase);
     view.center.copy(moveFrom.center).lerp(wanted.center, u);
     // The size of the picture changes by the same proportion each moment, which is what a steady move in looks like.
     view.radius = moveFrom.radius * (wanted.radius / moveFrom.radius) ** u;
@@ -435,18 +582,29 @@ function updateCamera(dt: number, snap = false): void {
     view.yaw += Math.atan2(Math.sin(wanted.yaw - view.yaw), Math.cos(wanted.yaw - view.yaw)) * k;
     view.pitch += (wanted.pitch - view.pitch) * k;
   }
-  const dist = distanceFor(view.radius);
-  const level = Math.cos(view.pitch) * dist;
-  camera.position.set(view.center.x + Math.sin(view.yaw) * level, Math.max(0.05, view.center.y + Math.sin(view.pitch) * dist), view.center.z + Math.cos(view.yaw) * level);
-  camera.near = dist / 100;
-  camera.far = dist * 100;
-  camera.lookAt(view.center);
-  camera.updateProjectionMatrix();
-  // Walls between the camera and who it is looking at step out of the way.
-  scenery?.update(performance.now() / 1000);
-  scenery?.reveal(camera.position, [avatar.headPosition(revealAt), view.center], now);
 }
 const revealAt = new THREE.Vector3();
+
+/** A composed shot as the server sends it. */
+function readComposed(c: Record<string, unknown>): Composed {
+  const rad = THREE.MathUtils.degToRad;
+  const str = (v: unknown, fallback: string) => (typeof v === 'string' ? v : fallback);
+  const num = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
+  const spot = (v: unknown): THREE.Vector3 | undefined => {
+    const s = v as Record<string, unknown> | undefined;
+    return s && typeof s === 'object' ? new THREE.Vector3(num(s.x, 0), Math.max(0, num(s.height, 1.3)), num(s.z, 0)) : undefined;
+  };
+  return {
+    on: str(c.on, 'me'),
+    at: spot(c.at),
+    from: spot(c.from),
+    framing: (['face', 'close', 'waist', 'full'] as const).find((f) => f === c.framing) ?? 'close',
+    angle: rad(THREE.MathUtils.clamp(num(c.angle, 0), -180, 180)),
+    tilt: rad(THREE.MathUtils.clamp(num(c.tilt, 0), -60, 80)),
+    zoom: THREE.MathUtils.clamp(num(c.zoom, 1), 0.2, 8),
+    raise: THREE.MathUtils.clamp(num(c.raise, 0), -2, 2),
+  };
+}
 
 /** Tells the stage where the home close-up is, so places beside the character can be laid out in it. */
 function setHome(): void {
@@ -668,18 +826,37 @@ function handleStage(msg: Record<string, unknown>): void {
     moveFrom.yaw = view.yaw;
     moveFrom.pitch = view.pitch;
     wideUntil = 0;
+    path = undefined;
+    moveEase = readEase(msg.ease);
     const c = msg.compose as Record<string, unknown> | undefined;
-    if (c && typeof c === 'object') {
-      const framing = (['face', 'close', 'waist', 'full'] as const).find((f) => f === c.framing) ?? 'close';
-      const rad = THREE.MathUtils.degToRad;
-      composed = {
-        on: str(c.on, 'me'),
-        framing,
-        angle: rad(THREE.MathUtils.clamp(num(c.angle, 0), -180, 180)),
-        tilt: rad(THREE.MathUtils.clamp(num(c.tilt, 0), -60, 80)),
-        zoom: THREE.MathUtils.clamp(num(c.zoom, 1), 0.2, 8),
-        raise: THREE.MathUtils.clamp(num(c.raise, 0), -2, 2),
-      };
+    const p = msg.path as { stops?: unknown; hold?: unknown } | undefined;
+    const stops = p && Array.isArray(p.stops) ? (p.stops as Record<string, unknown>[]).filter((s) => s && typeof s === 'object') : [];
+    if (stops.length >= 2) {
+      const seconds = stops.map((s) => THREE.MathUtils.clamp(num(s.seconds, 0), 0, 120));
+      const total = seconds.reduce((a, b) => a + b, 0);
+      if (total > 0.05) {
+        path = {
+          stops: stops.map(readComposed),
+          seconds,
+          total,
+          began: moveBegan,
+          hold: p!.hold !== false,
+          ease: readEase((p as { ease?: unknown }).ease),
+          from: { center: view.center.clone(), radius: view.radius, yaw: view.yaw, pitch: view.pitch },
+          fromPlaced: composed?.from !== undefined,
+        };
+        // A first stop with no time is a cut: the move sets off from it.
+        if (seconds[0] === 0) {
+          const start = path.stops.shift()!;
+          path.seconds.shift();
+          if (aimComposed(start)) path.from = { center: wanted.center.clone(), radius: wanted.radius, yaw: wanted.yaw, pitch: wanted.pitch };
+          path.fromPlaced = start.from !== undefined;
+        }
+        composed = undefined;
+        moveSeconds = 0;
+      }
+    } else if (c && typeof c === 'object') {
+      composed = readComposed(c);
       // Its subject may still be loading: the server has checked that it is meant to be there.
       composedBy = now + 20;
     } else {
